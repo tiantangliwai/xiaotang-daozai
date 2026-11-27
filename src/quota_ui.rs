@@ -668,6 +668,27 @@ impl App {
                 c.text(125.0,107.0,&credits.full(),23.0,W::Semibold,theme::WHITE,H::Left);
                 let detail=if let Some(reason)=self.quota.stale.get(&a.id){reason.clone()}else{credits.packages.iter().map(|(label,n)|format!("{label} {n}")).collect::<Vec<_>>().join(" · ")};c.text(125.0,131.0,&c.fit(&detail,10.0,W::Regular,225.0),10.0,W::Regular,theme::GRAY,H::Left);
             }else{let text=result.and_then(|r|r.as_ref().err()).map(String::as_str).unwrap_or("正在查询积分…");for(i,line)in c.wrap(text,11.0,W::Regular,226.0,3).iter().enumerate(){c.text(125.0,92.0+i as f32*17.0,line,11.0,W::Regular,theme::GRAY,H::Left);}}
+            // 只读提醒：只提示去客户端领取，绝不自动签到 / 领奖。
+            let can_checkin=snapshot.and_then(|s|s.checkin.as_ref()).filter(|v|v.active&&!v.today_checked_in);
+            let buddy_pending=snapshot.and_then(|s|s.buddy.as_ref()).filter(|v|v.claimable);
+            let (tip,action)=if let Some(v)=buddy_pending{
+                let label=if v.name.is_empty(){"Buddy 旅行归来 · 待领取".to_string()}else{format!("{} 旅行归来 · 待领取",v.name)};
+                (label,true)
+            }else if let Some(v)=can_checkin{
+                (format!("今日可签到 · 已连续 {} 天 →",v.streak_days),true)
+            }else if let Some(v)=snapshot.and_then(|s|s.checkin.as_ref()).filter(|v|v.today_checked_in){
+                (format!("今日已签到 · 连续 {} 天",v.streak_days),false)
+            }else if snapshot.and_then(|s|s.buddy.as_ref()).is_some_and(|v|v.traveling){
+                ("Buddy 旅行中".to_string(),false)
+            }else{(String::new(),false)};
+            if !tip.is_empty(){
+                let color=if action{Color32::from_rgb(255,214,102)}else{theme::GRAY};
+                let shown=c.fit(&tip,9.5,W::Regular,225.0);
+                c.text(125.0,147.0,&shown,9.5,W::Regular,color,H::Left);
+                if action && c.hit(125.0,140.0,225.0,14.0,("wb-checkin-tip",&a.id)).on_hover_text("点击打开官网，前往客户端领取（岛仔不会自动领取）").clicked(){
+                    self.pending.push(Cmd::OpenUrl("https://www.codebuddy.cn/profile/usage".into()));
+                }
+            }
             return;
         }
         if a.provider==Provider::DeepSeek{
@@ -901,6 +922,41 @@ impl App {
                                 ui.horizontal(|ui|{ui.label(egui::RichText::new(format!("{}  剩余 {}",window.label,window.value_text())).size(11.0));});
                                 ui.add(egui::ProgressBar::new((window.remaining/100.0).clamp(0.0,1.0)).desired_width(width).desired_height(3.0).fill(accent_colors(&self.quota.config,&a)[0]));
                             });}});
+                        }
+                    }
+                    if a.provider==Provider::WorkBuddy{
+                        if let Some(s)=snapshot{
+                            if s.checkin.is_some()||s.buddy.is_some(){
+                                ui.separator();
+                                ui.label(egui::RichText::new("签到与 Buddy 旅行").size(12.0).strong());
+                                ui.label(egui::RichText::new("只读提醒：岛仔不会自动签到或领取，请到 WorkBuddy 客户端操作。").size(10.5).color(ui.visuals().weak_text_color()));
+                            }
+                            if let Some(check)=&s.checkin{
+                                let state=if !check.active{"签到活动未开启".to_string()}
+                                    else if check.today_checked_in{format!("今日已签到 · 连续 {} 天",check.streak_days)}
+                                    else{format!("今日可签到 · 已连续 {} 天（下一天 +{}）",check.streak_days,check.next_streak_day)};
+                                ui.horizontal_wrapped(|ui|{
+                                    ui.label(egui::RichText::new(state).size(11.5).color(if check.active&&!check.today_checked_in{Color32::from_rgb(255,214,102)}else{ui.visuals().weak_text_color()}));
+                                    ui.label(egui::RichText::new(format!("每日 {} 积分",check.daily_credit as i64)).size(10.5).color(ui.visuals().weak_text_color()));
+                                });
+                            }
+                            if let Some(buddy)=&s.buddy{
+                                let text=if buddy.claimable{
+                                    format!("{} 旅行归来，有积分待领取",if buddy.name.is_empty(){"Buddy"}else{&buddy.name})
+                                }else if buddy.traveling{
+                                    if buddy.return_at>0{
+                                        let left=buddy.return_at-chrono::Utc::now().timestamp();
+                                        if left>0{format!("{} 旅行中 · 约 {} 分钟后回来",if buddy.name.is_empty(){"Buddy"}else{&buddy.name},left/60)}
+                                        else{format!("{} 即将归来",if buddy.name.is_empty(){"Buddy"}else{&buddy.name})}
+                                    }else{format!("{} 旅行中",if buddy.name.is_empty(){"Buddy"}else{&buddy.name})}
+                                }else{String::new()};
+                                if !text.is_empty(){
+                                    ui.label(egui::RichText::new(text).size(11.5).color(if buddy.claimable{Color32::from_rgb(255,214,102)}else{ui.visuals().weak_text_color()}));
+                                }
+                            }
+                            if ui.button("前往 WorkBuddy 领取").clicked(){
+                                self.pending.push(Cmd::OpenUrl("https://www.codebuddy.cn/profile/usage".into()));
+                            }
                         }
                     }
                     if a.provider==Provider::ZCode{ui.add(egui::Label::new(quota::ZCODE_RECONNECT).wrap());}

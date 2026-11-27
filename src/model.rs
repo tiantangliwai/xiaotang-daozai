@@ -226,6 +226,28 @@ impl ResidentDate {
     }
 }
 
+/// 岛体常驻快捷方式最多数量（顶部一排放得下的上限）。
+pub const MAX_SHORTCUTS: usize = 8;
+/// 岛体常驻快捷方式：一个可点击启动的文件 / 快捷方式 / 文件夹。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Shortcut {
+    /// 目标路径（.lnk / .exe / 文件夹 / 任意已关联文件）。
+    pub path: PathBuf,
+    /// 显示名称；为空时界面回退到文件名。
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Shortcut {
+    pub fn label(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        self.path.file_stem().map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.to_string_lossy().into_owned())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub display_id: String,
@@ -289,6 +311,22 @@ pub struct Settings {
     pub lyrics_enabled:bool,
     pub island_lyrics:bool,
     pub lyric_delay_ms:i32,
+    /// 音乐源绑定：为 true 时只从网易云音乐读取播放状态（忽略其他播放器）。
+    pub music_netease_only: bool,
+    /// 全屏展示：把桌宠本体等比放大铺满指定屏幕（如 spacedesk 副屏）。
+    pub present_enabled: bool,
+    /// 全屏展示目标屏幕的 id（Display.id）；留空表示自动选最后一块副屏。
+    pub present_display_id: String,
+    /// 全屏展示的缩放倍率（百分比，80..=400）。
+    pub present_scale: u32,
+    /// 岛体常驻快捷方式列表（拖入 / 设置页管理，点击直接启动）。
+    pub shortcuts: Vec<Shortcut>,
+    /// 是否在岛体顶部常驻显示快捷方式图标栏。
+    pub show_shortcuts: bool,
+    /// 是否在岛体常驻显示迅雷下载进度条（只读本机迅雷任务文件）。
+    pub xunlei_enabled: bool,
+    /// 迅雷 Profile 目录覆盖；留空表示自动探测。
+    pub xunlei_profiles_dir: String,
     pub hide_fullscreen: bool,
     pub exclude_from_capture: bool,
     /// 启用顶栏适配，按显示方式避让顶栏或保持岛体在顶栏上方。
@@ -337,7 +375,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_page_shortcuts: true, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+        Self { display_id: String::new(), skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], page_order: [0,1,2,3,4,5,6,7,8,9,10], show_page_shortcuts: true, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, lyric_delay_ms:-350, music_netease_only: false, present_enabled: false, present_display_id: String::new(), present_scale: 100, shortcuts: Vec::new(), show_shortcuts: true, xunlei_enabled: false, xunlei_profiles_dir: String::new(), hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
     }
 }
 
@@ -447,6 +485,15 @@ impl Settings {
                 "lyrics_enabled" => s.lyrics_enabled=v!="0",
                 "island_lyrics" => s.island_lyrics=v=="1",
                 "lyric_delay_ms" => s.lyric_delay_ms=v.parse::<i32>().unwrap_or(-350).clamp(-5000,5000),
+                "music_netease_only" => s.music_netease_only = v == "1",
+                "present_enabled" => s.present_enabled = v == "1",
+                "present_display_id" => s.present_display_id = v,
+                "present_scale" => s.present_scale = v.parse::<u32>().unwrap_or(100).clamp(80,400),
+                "shortcuts" => s.shortcuts = serde_json::from_str::<Vec<Shortcut>>(&v).unwrap_or_default().into_iter()
+                    .filter(|sc| !sc.path.as_os_str().is_empty()).take(MAX_SHORTCUTS).collect(),
+                "show_shortcuts" => s.show_shortcuts = v != "0",
+                "xunlei_enabled" => s.xunlei_enabled = v == "1",
+                "xunlei_profiles_dir" => s.xunlei_profiles_dir = v,
                 "hide_fullscreen" => s.hide_fullscreen = v != "0",
                 "exclude_from_capture" => s.exclude_from_capture = v == "1",
                 "avoid_top_bar" => s.avoid_top_bar = v != "0",
@@ -545,6 +592,14 @@ impl Settings {
                 ("lyrics_enabled".into(),(self.lyrics_enabled as u8).to_string()),
                 ("island_lyrics".into(),(self.island_lyrics as u8).to_string()),
                 ("lyric_delay_ms".into(),self.lyric_delay_ms.to_string()),
+                ("music_netease_only".into(),(self.music_netease_only as u8).to_string()),
+                ("present_enabled".into(),(self.present_enabled as u8).to_string()),
+                ("present_display_id".into(),self.present_display_id.clone()),
+                ("present_scale".into(),self.present_scale.to_string()),
+                ("shortcuts".into(),serde_json::to_string(&self.shortcuts).unwrap_or_default()),
+                ("show_shortcuts".into(),(self.show_shortcuts as u8).to_string()),
+                ("xunlei_enabled".into(),(self.xunlei_enabled as u8).to_string()),
+                ("xunlei_profiles_dir".into(),self.xunlei_profiles_dir.clone()),
                 ("hide_fullscreen".into(), (self.hide_fullscreen as u8).to_string()),
                 ("exclude_from_capture".into(), (self.exclude_from_capture as u8).to_string()),
                 ("avoid_top_bar".into(), (self.avoid_top_bar as u8).to_string()),
@@ -947,6 +1002,39 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_label_prefers_name_then_stem() {
+        let named = Shortcut { path: PathBuf::from("C:\\Tools\\app.exe"), name: "  我的应用  ".into() };
+        assert_eq!(named.label(), "我的应用");
+        let unnamed = Shortcut { path: PathBuf::from("D:\\软件\\网易云音乐.lnk"), name: String::new() };
+        assert_eq!(unnamed.label(), "网易云音乐");
+    }
+
+    #[test]
+    fn shortcuts_round_trip_through_settings() {
+        let _guard = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("daozai-shortcuts-settings-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let previous = std::env::var_os("DAOZAI_DATA_DIR");
+        std::env::set_var("DAOZAI_DATA_DIR", &dir);
+
+        let mut s = Settings::default();
+        s.shortcuts.push(Shortcut { path: PathBuf::from("C:\\a.exe"), name: "A".into() });
+        s.shortcuts.push(Shortcut { path: PathBuf::from("D:\\b.lnk"), name: String::new() });
+        s.show_shortcuts = false;
+        s.save();
+
+        let loaded = Settings::load();
+        assert_eq!(loaded.shortcuts.len(), 2);
+        assert_eq!(loaded.shortcuts[0].label(), "A");
+        assert_eq!(loaded.shortcuts[1].path, PathBuf::from("D:\\b.lnk"));
+        assert!(!loaded.show_shortcuts);
+
+        match previous { Some(v) => std::env::set_var("DAOZAI_DATA_DIR", v), None => std::env::remove_var("DAOZAI_DATA_DIR") }
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn capture_exclusion_defaults_to_disabled_and_round_trips() {

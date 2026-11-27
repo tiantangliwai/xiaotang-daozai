@@ -32,6 +32,11 @@ struct Shell {
     media_enabled: smtc::Poller,
     /// 刚点过播放控制或音量时，短时间内按最快频率采样，让按钮状态及时回显。
     media_fast_until: Option<Instant>,
+    /// 迅雷下载进度（只读采样）。
+    #[cfg(windows)]
+    downloads: daozai::xunlei::poller::Shared,
+    #[cfg(windows)]
+    downloads_enabled: daozai::xunlei::poller::Poller,
     placed: bool,
     placement_at: PollClock,
     placement_scale: f32,
@@ -276,12 +281,19 @@ impl Shell {
         let media_enabled=smtc::spawn_poller(media.clone(),cc.egui_ctx.clone());
         media_enabled.store(app.settings.visible_pages[0],std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
+        let downloads = daozai::xunlei::poller::shared();
+        #[cfg(windows)]
+        let downloads_enabled = daozai::xunlei::poller::spawn(
+            downloads.clone(), cc.egui_ctx.clone(),
+            app.settings.xunlei_enabled, app.settings.xunlei_profiles_dir.clone());
+        #[cfg(windows)]
         let autostart = daozai::tray::autostart_enabled();
         #[cfg(windows)]
         let tray = if profiling_island(){None}else{app.start_tray(daozai::tray::State {
             pet: app.settings.pet,
             minimal: app.settings.minimal,
             autostart,
+            present: app.settings.present_enabled,
         })};
         diagnostics::startup("初始化通知监听");
         #[cfg(windows)]
@@ -365,6 +377,8 @@ impl Shell {
             guard_notified:false,
             media_enabled,
             media_fast_until: None,
+            #[cfg(windows)] downloads,
+            #[cfg(windows)] downloads_enabled,
             placed: false,
             placement_at: PollClock::default(),
             placement_scale: 0.0,
@@ -448,11 +462,28 @@ impl Shell {
                         Err(e) => self.app.say(e),
                     }
                 }
+                Event::TogglePresent => {
+                    self.app.set_present_enabled(!self.app.settings.present_enabled);
+                    let on = self.app.settings.present_enabled;
+                    self.app.say(if on { "全屏展示已开启" } else { "全屏展示已关闭" });
+                }
             }
         }
         if let Some(t) = &self.tray {
-            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal, autostart: self.autostart });
+            t.sync(tray::State { pet: self.app.settings.pet, minimal: self.app.settings.minimal, autostart: self.autostart, present: self.app.settings.present_enabled });
         }
+    }
+
+    /// 全屏展示目标屏：优先用设置里指定的 id；留空则自动选最后一块副屏（spacedesk 通常追加在末尾），
+    /// 没有副屏时退回主屏。
+    #[cfg(windows)]
+    fn present_display<'a>(displays: &'a [daozai::display_layout::Display], id: &str) -> Option<&'a daozai::display_layout::Display> {
+        if !id.is_empty() {
+            if let Some(d) = displays.iter().find(|d| d.id == id) { return Some(d); }
+        }
+        displays.iter().rev().find(|d| !d.primary)
+            .or_else(|| displays.iter().find(|d| d.primary))
+            .or_else(|| displays.first())
     }
 
     #[cfg(windows)]
@@ -545,6 +576,8 @@ impl Shell {
                 #[cfg(not(windows))] {None}
             },
             media: self.media.lock().map(|m| m.clone()).unwrap_or_default(),
+            #[cfg(windows)]
+            downloads: self.downloads.lock().map(|d| d.clone()).unwrap_or_default(),
             volume: self.system_state.volume,
             bt: self.bt.clone(),
             bt_ready: self.bt_ready,
@@ -610,6 +643,11 @@ impl eframe::App for Shell {
             self.app.alert("岛仔已暂停音乐功能","检测到资源占用异常，已暂停读取音乐信息和歌词。重启岛仔即可恢复；诊断记录在数据目录的 diagnostics 文件夹。",0,false);
         }
         self.media_enabled.store(music_on && !guarded,std::sync::atomic::Ordering::Relaxed);
+        self.media_enabled.set_netease_only(self.app.settings.music_netease_only);
+        #[cfg(windows)] {
+            self.downloads_enabled.store(self.app.settings.xunlei_enabled && !guarded);
+            self.downloads_enabled.set_path(self.app.settings.xunlei_profiles_dir.clone());
+        }
         if !music_on {
             self.seek_rx=None;
             self.music_volume_rx=None;
@@ -720,8 +758,11 @@ impl eframe::App for Shell {
                 self.fullscreen=observation.fullscreen;
             }
             self.hidden=!self.app.dragging_position() && daozai::display_layout::hide_for_fullscreen(self.app.settings.hide_fullscreen,self.fullscreen,daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id).map(|d|d.bounds));
+            // 全屏展示时把主屏刘海岛体一并藏起来：只清窗口可见区域，不走 self.hidden，
+            // 以免 repaint_after 降到 1 秒拖慢副屏看板，也不触发通知/插件的隐藏副作用。
+            let island_hidden=self.hidden || self.app.settings.present_enabled;
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
-            if self.app.effective_skin().is_glass() && !self.hidden {
+            if self.app.effective_skin().is_glass() && !island_hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
                 let ppp=ctx.pixels_per_point();
                 if let Some(origin)=self.native.as_ref().and_then(|w|w.logical_origin(ppp)) {
@@ -914,7 +955,8 @@ impl eframe::App for Shell {
                 }
                 out = Some(draw());
             });
-        let Some(out) = out else { return };
+        #[allow(unused_mut)]
+        let Some(mut out) = out else { return };
         #[cfg(windows)]
         if !self.app.settings.dock.is_side() && self.next_horizontal_width(ctx.pixels_per_point()) != self.horizontal_width {
             ctx.request_repaint();
@@ -989,16 +1031,18 @@ impl eframe::App for Shell {
                     }
                 }
             }
+            // 全屏展示时主屏刘海岛体一并隐藏：只清可见区域，不走 self.hidden，看板刷新不受影响。
+            let island_hidden=self.hidden || self.app.settings.present_enabled;
             let r = |r: egui::Rect| (r.left(), r.top(), r.width(), r.height());
             // 保留主窗口的事件循环，避免全屏隐藏后设置窗口无法关闭或重新打开。
-            let region=if self.hidden {(0.0,0.0,0.0,0.0)} else {r(out.region)};
-            let hit=if self.hidden || out.click_through && out.notice_hit.is_none() {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
+            let region=if island_hidden {(0.0,0.0,0.0,0.0)} else {r(out.region)};
+            let hit=if island_hidden || out.click_through && out.notice_hit.is_none() {(0.0,0.0,0.0,0.0)} else {r(out.hit)};
             let ppp=ctx.pixels_per_point();
-            let glass=if self.hidden {None}else{out.glass.as_deref()};
+            let glass=if island_hidden {None}else{out.glass.as_deref()};
             #[cfg(all(windows, feature = "sdk-material"))]
             let glass=glass.filter(|_| self.material.is_none());
             // 系统模糊要铺满整块轮廓，开着时不收紧窗口外框。
-            let tight=(!self.hidden && native.supports_compact_bounds() && !out.blur
+            let tight=(!island_hidden && native.supports_compact_bounds() && !out.blur
                 && !self.app.settings.minimal && !out.click_through).then(||{
                 let painted=ctx.paint_bounds();
                 if painted.is_positive() {
@@ -1007,16 +1051,16 @@ impl eframe::App for Shell {
             });
             native.request_crop(tight,out.geometry_transitioning);
             let native_start=Instant::now();
-            if let Some(wait)=native.update(region, hit, if self.hidden{None}else{out.notice_hit.map(r)},if self.hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, out.editing && !self.hidden, !self.hidden && out.expanded,if self.hidden {None}else{out.resident_clip.as_deref()}) {
+            if let Some(wait)=native.update(region, hit, if island_hidden{None}else{out.notice_hit.map(r)},if island_hidden{None}else{out.file_drop_zone.map(r)},glass,out.blur,ppp, !island_hidden && out.editing, !island_hidden && out.expanded,if island_hidden {None}else{out.resident_clip.as_deref()}) {
                 ctx.request_repaint_after(wait);
             }
-            let pill_hover=(!self.hidden && out.resident_clip.is_some()
+            let pill_hover=(!island_hidden && out.resident_clip.is_some()
                 && self.app.settings.island_shape==daozai::model::IslandShape::Pill).then_some(out.hit);
             native.watch_collapsed_pill_edge(pill_hover,ppp,self.app.settings.dock);
             native_cost=native_start.elapsed();
             _frame.root_window_offset=native.paint_offset();
-            native.set_page_scroll_area(out.page_scroll_area.filter(|_|!self.hidden && out.expanded),ppp);
-            if !self.hidden && self.app.settings.dock==daozai::model::Dock::Top {
+            native.set_page_scroll_area(out.page_scroll_area.filter(|_|!island_hidden && out.expanded),ppp);
+            if !island_hidden && self.app.settings.dock==daozai::model::Dock::Top {
                 let on_top=self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top;
                 if let Some(display)=daozai::display_layout::selected(&self.app.displays,&self.app.settings.display_id)
                     .filter(|_|on_top || out.top_bar_notice.is_some()) {
@@ -1045,6 +1089,15 @@ impl eframe::App for Shell {
                     disable_material(&mut self.app, ctx, error, installed);
                 }
             }
+        }
+        // 全屏展示：独立的展示视窗把桌宠界面放大铺满目标屏幕（手机 spacedesk 副屏等）。
+        // 只在开关打开时绘制；关闭后不再调用 show_viewport，egui 会自动销毁该窗口。
+        #[cfg(windows)]
+        if self.app.settings.present_enabled {
+            let target = Self::present_display(&self.app.displays, &self.app.settings.present_display_id).cloned();
+            let scale = self.app.settings.present_scale as f32 / 100.0;
+            let present_cmds = daozai::present::present_ui(&mut self.app, ctx, &env, target.as_ref(), scale);
+            out.cmds.extend(present_cmds);
         }
         for cmd in out.cmds {
             match cmd {
@@ -1188,6 +1241,11 @@ impl eframe::App for Shell {
                     }
                 },
                 Cmd::Focus => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+                Cmd::TogglePresent => {
+                    self.app.set_present_enabled(!self.app.settings.present_enabled);
+                    let on = self.app.settings.present_enabled;
+                    self.app.say(if on { "全屏展示已开启" } else { "全屏展示已关闭" });
+                }
             }
         }
 
@@ -1419,12 +1477,47 @@ fn desktop_cursor() -> Option<(i32,i32)> {
 }
 
 #[cfg(windows)]
+/// WindowsApps 里的 exe 是 UWP/MSIX 包的内层文件，受 ACL 保护，直接 ShellExecute
+/// 会报「拒绝访问」。必须走 AppsFolder 的 AppUserModelID 才能拉起商店应用。
+fn shell_launch_target(p: &std::path::Path) -> String {
+    let raw = p.to_string_lossy().into_owned();
+    let Some(pos) = raw.find("\\WindowsApps\\") else { return raw; };
+    let rest = &raw[pos + "\\WindowsApps\\".len()..];
+    let pkg = rest.split(['\\', '/']).next().unwrap_or("");
+    // 网易云音乐（商店版）：内层 VFS\...\cloudmusic.exe 无法直启，用固定 AUMID。
+    if pkg.starts_with("1F8B0F94.") {
+        return "shell:AppsFolder\\1F8B0F94.122165AE053F_j2p0p5q0044a6!CLOUDMUSIC".into();
+    }
+    // 其它商店应用：从 PackageFullName 推 PackageFamilyName，多数入口叫 !App。
+    if let Some(idx) = pkg.find("__") {
+        let name = pkg.split('_').next().unwrap_or("");
+        return format!("shell:AppsFolder\\{}_{}!App", name, &pkg[idx + 2..]);
+    }
+    raw
+}
+
+#[cfg(all(test, windows))]
+mod shell_launch_tests {
+    use super::*;
+    #[test]
+    fn netease_uses_aumid() {
+        let p = std::path::Path::new("C:\\Program Files\\WindowsApps\\1F8B0F94.122165AE053F_3.1.23.0_x64__j2p0p5q0044a6\\VFS\\ProgramFilesX86\\NetEase\\CloudMusic\\cloudmusic.exe");
+        assert_eq!(shell_launch_target(p), "shell:AppsFolder\\1F8B0F94.122165AE053F_j2p0p5q0044a6!CLOUDMUSIC");
+    }
+    #[test]
+    fn normal_path_unchanged() {
+        let p = std::path::Path::new("D:\\tool\\微信\\Weixin\\Weixin.exe");
+        assert_eq!(shell_launch_target(p), p.to_string_lossy());
+    }
+}
+
+#[cfg(windows)]
 fn open_path(p: &std::path::Path)->Result<(),String> {
-    use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::{ShellExecuteExW,SHOpenWithDialog,SHELLEXECUTEINFOW,OPENASINFO,SEE_MASK_FLAG_NO_UI,OAIF_EXEC};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let mut wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+    let target = shell_launch_target(p);
+    let mut wide: Vec<u16> = target.encode_utf16().collect();
     wide.push(0);
     let mut info=SHELLEXECUTEINFOW{cbSize:std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,fMask:SEE_MASK_FLAG_NO_UI,lpVerb:windows::core::w!("open"),lpFile:PCWSTR(wide.as_ptr()),nShow:SW_SHOWNORMAL.0,..Default::default()};
     open_path_result(p,unsafe{ShellExecuteExW(&mut info)},||unsafe{

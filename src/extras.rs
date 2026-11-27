@@ -1655,11 +1655,13 @@ pub(crate) const SETTINGS_TAB_WIRELESS: usize = 16;
 pub(crate) const SETTINGS_TAB_PLUGINS: usize = 17;
 #[cfg(feature="sdk-js")]
 pub(crate) const SETTINGS_TAB_PLUGIN_DETAIL: usize = 18;
+/// 岛体常驻快捷方式管理页。
+pub(crate) const SETTINGS_TAB_SHORTCUTS: usize = 19;
 /// 侧栏：一项就是一页，不再有页内子标签。专注与健康（2、3）、待办与置物（4、5）各合成一页；
 /// 插件和关于固定在左下角，上方一条细线和功能页分开。
 /// 第四列是这一项之前的分组标题。
-const SETTINGS_GROUPS: [(&str,usize,usize,&str);15 + cfg!(feature="sdk-js") as usize] = [
-    ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""),
+const SETTINGS_GROUPS: [(&str,usize,usize,&str);16 + cfg!(feature="sdk-js") as usize] = [
+    ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""), ("快捷与下载",SETTINGS_TAB_SHORTCUTS,SETTINGS_TAB_SHORTCUTS,""),
     ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
     #[cfg(feature="sdk-js")] ("插件",SETTINGS_TAB_PLUGINS,SETTINGS_TAB_PLUGINS,""),
     ("关于",9,9,""),
@@ -1768,6 +1770,130 @@ impl App {
             }
             SettingsNavigation::Plugin(id) => self.open_plugin_settings(&id),
             SettingsNavigation::OpenStatus(id) => self.show_status_page(&id),
+        }
+    }
+
+    /// 设置页「快捷方式」：拖入文件、拖拽排序、重命名与删除。
+    /// 岛体顶部图标栏直接读取 `settings.shortcuts`，这里改完立即保存。
+    fn shortcuts_settings_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+
+        // 1) 接收拖进设置窗口的文件（本 viewport 的 dropped_files）。
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter()
+            .filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() {
+            let (added, duplicate, failed) = self.add_shortcuts(dropped);
+            let mut parts = Vec::new();
+            if added > 0 { parts.push(format!("已添加 {added} 个快捷方式")); }
+            if duplicate > 0 { parts.push(format!("{duplicate} 个已存在")); }
+            if failed > 0 { parts.push(format!("{failed} 个无效或超出上限")); }
+            self.shortcut_note = if parts.is_empty() { "未添加快捷方式".into() } else { parts.join("，") };
+        }
+
+        settings_label(ui, "岛体常驻栏");
+        settings_card(ui, |ui| {
+            setting_row(ui, "显示快捷方式", "把下面的图标常驻在岛体顶部，点一下直接启动", &mut self.settings.show_shortcuts);
+        });
+
+        ui.add_space(6.0);
+        settings_label(ui, "我的快捷方式");
+        settings_card(ui, |ui| {
+            let n = self.settings.shortcuts.len();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{n} / {}", crate::model::MAX_SHORTCUTS))
+                    .size(11.0).color(settings_color(&ctx, Color32::from_gray(150), Color32::from_gray(90))));
+                ui.add_space(ui.available_width() - 118.0);
+                #[cfg(windows)]
+                if ui.button("选择文件…").clicked() {
+                    match crate::system::pick_files_for("选择要添加的快捷方式（可多选）", true) {
+                        Ok(files) if !files.is_empty() => {
+                            let (added, duplicate, failed) = self.add_shortcuts(files);
+                            let mut parts = Vec::new();
+                            if added > 0 { parts.push(format!("已添加 {added} 个")); }
+                            if duplicate > 0 { parts.push(format!("{duplicate} 个已存在")); }
+                            if failed > 0 { parts.push(format!("{failed} 个无效或超限")); }
+                            self.shortcut_note = parts.join("，");
+                        }
+                        Ok(_) => {}
+                        Err(e) => self.shortcut_note = format!("无法选择文件：{}", e.code()),
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = &ctx;
+            });
+            ui.add_space(3.0);
+            ui.add(egui::Label::new(egui::RichText::new("把桌面快捷方式 / 程序 / 文件夹直接拖到这个窗口即可添加；按住左侧手柄拖动可调整顺序。")
+                .size(10.5).color(settings_color(&ctx, Color32::from_gray(150), Color32::from_gray(90)))).wrap());
+            if !self.shortcut_note.is_empty() {
+                ui.label(egui::RichText::new(&self.shortcut_note).size(10.5)
+                    .color(settings_color(&ctx, Color32::from_rgb(120, 200, 150), Color32::from_rgb(40, 130, 80))));
+            }
+
+            if n == 0 {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("还没有快捷方式。拖一个进来试试 →").size(12.0)
+                    .color(settings_color(&ctx, Color32::from_gray(170), Color32::from_gray(80))));
+                return;
+            }
+
+            ui.add_space(6.0);
+            let mut move_from: Option<usize> = None;
+            let mut move_to: Option<usize> = None;
+            let mut remove_at: Option<usize> = None;
+            egui::Grid::new("shortcuts-grid").num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
+                for (i, sc) in self.settings.shortcuts.iter().enumerate() {
+                    // 拖拽排序：手柄作为源，整行作为放置目标。
+                    let handle_id = format!("shortcut-handle-{i}");
+                    ui.dnd_drag_source(egui::Id::new(&handle_id), i, |ui| {
+                        ui.label(egui::RichText::new("⠿").size(15.0)
+                            .color(settings_color(&ctx, Color32::from_gray(180), Color32::from_gray(90))));
+                    });
+                    let (_inner, dropped) = ui.dnd_drop_zone::<usize, _>(egui::Frame::none(), |ui| {
+                        ui.horizontal(|ui| {
+                            // 真实文件图标（复用置物架的图标缓存）。
+                            let tex = self.icons.get(&ctx, &sc.path).and_then(|p| p.image);
+                            if let Some(tex) = tex {
+                                ui.image((tex.id(), egui::vec2(18.0, 18.0)));
+                            } else {
+                                ui.label("▫");
+                            }
+                            let label = sc.label();
+                            ui.label(egui::RichText::new(&label).size(12.0));
+                        });
+                    });
+                    if let Some(from) = dropped {
+                        move_from = Some(*from);
+                        move_to = Some(i);
+                    }
+                    if ui.small_button("✕").clicked() { remove_at = Some(i); }
+                    ui.end_row();
+                }
+            });
+            if let (Some(from), Some(to)) = (move_from, move_to) {
+                self.reorder_shortcut(from, to);
+            }
+            if let Some(i) = remove_at { self.remove_shortcut(i); }
+        });
+
+        #[cfg(windows)]
+        {
+            ui.add_space(10.0);
+            settings_label(ui, "迅雷下载进度");
+            settings_card(ui, |ui| {
+                setting_row(ui, "显示下载进度", "有迅雷下载任务时，在岛体底部显示进度条 / 速度 / 剩余时间；只读本机任务文件，不会上传或修改下载", &mut self.settings.xunlei_enabled);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("迅雷数据目录（留空自动探测，一般无需填写）").size(11.5)
+                    .color(settings_color(&ctx, Color32::from_gray(160), Color32::from_gray(95))));
+                ui.add_sized([ui.available_width() - 4.0, 26.0],
+                    egui::TextEdit::singleline(&mut self.settings.xunlei_profiles_dir)
+                        .vertical_align(egui::Align::Center)
+                        .hint_text("例如 D:\\tool\\Thunder Network\\Thunder\\Profiles"));
+                ui.add_space(3.0);
+                let detected = crate::xunlei::discover_profiles(&self.settings.xunlei_profiles_dir)
+                    .map(|p| p.display().to_string()).unwrap_or_else(|| "未找到迅雷安装".into());
+                ui.label(egui::RichText::new(format!("检测到：{detected}")).size(10.5)
+                    .color(settings_color(&ctx, Color32::from_gray(150), Color32::from_gray(90))));
+            });
         }
     }
 
@@ -1972,6 +2098,7 @@ impl App {
                     #[cfg(any(feature="sdk-js",feature="sdk-wasm"))]
                     if tab==4 {crate::sdk_spike::live_settings(ui);}
                     match tab {
+                    SETTINGS_TAB_SHORTCUTS=>{self.shortcuts_settings_ui(ui);}
                     15=>{
                         let on=self.settings_feature_header(ui,crate::app::PERFORMANCE_PAGE,"查看硬件负载和实时吞吐量",|_,_|{});
                         ui.add_enabled_ui(on,|ui|self.performance_settings(ui));
@@ -2314,6 +2441,36 @@ impl App {
                                 let mut advance=-self.settings.lyric_delay_ms as f64/1000.0;
                                 if setting_number(ui,"时间偏移",&mut advance,-5.0,5.0," 秒",0.1){self.settings.lyric_delay_ms=(-advance*1000.0).round()as i32;}
                                 settings_hint(ui,"歌词和歌声对不上时调整：正数提前，负数延后；默认提前 0.35 秒。");
+                            });
+                            ui.add_space(8.0);
+                            settings_card(ui,|ui|{
+                                setting_row(ui,"只绑定网易云音乐","只从网易云读取播放状态与歌词，忽略其他播放器；底层已内置网易云日志读取",&mut self.settings.music_netease_only);
+                            });
+                            ui.add_space(8.0);
+                            settings_label(ui,"全屏展示");
+                            settings_card(ui,|ui|{
+                                setting_row(ui,"开启全屏展示","把桌宠界面放大铺满目标屏幕（如手机 spacedesk 副屏）；托盘菜单也可一键开关",&mut self.settings.present_enabled);
+                                ui.separator();
+                                // 目标屏幕下拉。
+                                let chosen=self.displays.iter().find(|d|d.id==self.settings.present_display_id);
+                                let label=if self.settings.present_display_id.is_empty(){"自动（最后一块副屏）".to_string()}
+                                    else{chosen.map_or("所选屏幕未连接".to_string(),|d|d.label.clone())};
+                                settings_control_row(ui,"目标屏幕",56.0,|ui|{
+                                    egui::ComboBox::from_id_salt("present-display")
+                                        .selected_text(label).width(ui.available_width().min(260.0)).truncate()
+                                        .show_ui(ui,|ui|{
+                                            ui.selectable_value(&mut self.settings.present_display_id,String::new(),"自动（最后一块副屏）");
+                                            for display in &self.displays {
+                                                ui.selectable_value(&mut self.settings.present_display_id,display.id.clone(),&display.label);
+                                            }
+                                        }).response
+                                });
+                                ui.separator();
+                                let mut pscale=self.settings.present_scale as f64;
+                                if setting_number(ui,"放大倍率",&mut pscale,80.0,400.0,"%",10.0){
+                                    self.settings.present_scale=(pscale.round() as u32).clamp(80,400);
+                                }
+                                settings_hint(ui,"展示窗口可点「退出展示」或按 Esc 关闭；播放控制按钮可用。");
                             });
                         });
                     }

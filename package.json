@@ -1,0 +1,13 @@
+{
+  "name": "xiaotang-daozai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "岛仔桌宠 - Rust 项目的 bun 开发任务运行器（内置 MSVC 环境与测试数据目录）",
+  "type": "module",
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "build": "bun run scripts/dev.ts --build-only",
+    "start": "bun run scripts/dev.ts --no-build",
+    "check": "bun --version && bun run scripts/dev.ts --help"
+  }
+}

@@ -23,7 +23,9 @@ use std::path::PathBuf;
 // ---------- 几何（逻辑点；原版 125% 截图 ÷ 1.25） ----------
 pub const PW: f32 = 419.0; // 展开面板宽
 pub const PH: f32 = 140.0; // 展开面板高
-const PAGE_SHORTCUT_ROW_H: f32 = 24.0;
+pub(crate) const PAGE_SHORTCUT_ROW_H: f32 = 24.0;
+/// 迅雷下载进度条独占的一行高度；无活跃任务时不占位。
+const DOWNLOAD_ROW_H: f32 = 20.0;
 pub const MUSIC_PAGE: usize = 0;
 pub const FOCUS_PAGE: usize = 1;
 pub const WATER_PAGE: usize = 2;
@@ -53,7 +55,7 @@ pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
 pub const RAD: f32 = 33.0; // 底部圆角
 pub const WIN_W: f32 = 640.0; // 窗口（透明画布）
 pub const CANVAS_W: f32 = WIN_W + 320.0; // 保留右侧通知及阴影的完整空间，原岛仍按 WIN_W 定位。
-pub const WIN_H: f32 = 378.0 + PAGE_SHORTCUT_ROW_H; // 性能页展开 360 高，再留出投影
+pub const WIN_H: f32 = 378.0 + PAGE_SHORTCUT_ROW_H + DOWNLOAD_ROW_H; // 性能页展开 360 高，再留出投影
 /// 胶囊皮肤与屏幕顶边的间隙。
 pub const PILL_GAP: f32 = 6.0;
 
@@ -150,6 +152,9 @@ pub struct Env {
     /// 前台浏览器的顶部是否与岛重叠；岛仔自身窗口或暂不可读时为 None。
     pub browser_at_top: Option<bool>,
     pub media: NowPlaying,
+    /// 迅雷下载任务快照（只读采样，关闭功能时为空）。
+    #[cfg(windows)]
+    pub downloads: Vec<crate::xunlei::Download>,
     /// 系统主音量（0..100, 是否静音）；v0.5.4 音量条与系统双向同步。
     pub volume: Option<(u32, bool)>,
     /// 蓝牙设备快照：连接状态、电量来源及本次会话的断开记录。
@@ -238,6 +243,8 @@ pub enum Cmd {
     CalendarImport,
     /// 重启岛仔（切换渲染方式后生效）。
     RestartApp,
+    /// 切换全屏展示（桌宠本体放大铺满目标屏幕，如 spacedesk 副屏）。
+    TogglePresent,
 }
 
 /// 毛玻璃皮肤下原生窗口区域的组成部分（相对 `win` 左上角，逻辑点）。
@@ -859,6 +866,9 @@ pub struct App {
     pub(crate) shelf_x: HashMap<PathBuf, Spring>,
     pub(crate) shelf_born: HashMap<PathBuf, f64>,
     pub(crate) icons: crate::icons::Cache,
+    /// 设置页「快捷方式」卡片：拖入文件的待确认队列 + 提示语。
+    pub(crate) shortcut_drafts: Vec<PathBuf>,
+    pub(crate) shortcut_note: String,
     pub(crate) avoidance: crate::avoidance::Picker,
     pub(crate) confirm_clear: Option<f64>,
     /// 置物架页的两个分栏：0 = 文件，1 = 剪贴板。
@@ -905,6 +915,8 @@ pub struct App {
     island_lyric_layout: Option<std::sync::Arc<egui::Galley>>,
     media_anchor: (String, f64, f64, bool),
     pub(crate) media: NowPlaying,
+    #[cfg(windows)]
+    pub(crate) downloads: Vec<crate::xunlei::Download>,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>,egui::TextureHandle)>,
 
     forced_open_until:f64,
@@ -1096,7 +1108,7 @@ impl App {
             shelf_menu_rect: None,
             shelf_x: HashMap::new(),
             shelf_born: HashMap::new(),
-            icons: Default::default(), avoidance: Default::default(),
+            icons: Default::default(), shortcut_drafts: Vec::new(), shortcut_note: String::new(), avoidance: Default::default(),
             confirm_clear: None,
             shelf_tab: 0,
             clipboard: crate::clipboard::Shared::new(clipboard_on),
@@ -1133,6 +1145,7 @@ impl App {
             island_lyric_layout: None,
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
+            #[cfg(windows)] downloads: Vec::new(),
             music_artwork: None,
             #[cfg(feature="sdk-js")]
             settings_plugin:None,
@@ -2144,6 +2157,10 @@ impl App {
     pub fn set_minimal(&mut self,enabled:bool) {
         self.settings.minimal=enabled;if enabled {self.settings.pet=false;}self.settings.save();
     }
+    /// 全屏展示开关；开启时把界面放大铺满目标屏幕，关闭时销毁展示视窗。
+    pub fn set_present_enabled(&mut self,enabled:bool) {
+        self.settings.present_enabled=enabled;self.settings.save();
+    }
     pub(crate) fn notification_bell(&self)->Option<f64>{
         let mail=self.mail.bell_at.filter(|at|self.module_on(MAIL_PAGE)&&self.t<at+6.0);
         if self.t<self.notification_bell_until {
@@ -2211,7 +2228,7 @@ impl App {
         { None }
     }
 
-    fn page_shortcuts_enabled(&self) -> bool {
+    pub(crate) fn page_shortcuts_enabled(&self) -> bool {
         self.settings.show_page_shortcuts
             && self.active_page_shortcut_colors().is_some()
             && self.navigation_pages().nth(1).is_some()
@@ -2220,8 +2237,16 @@ impl App {
     pub(crate) fn expanded_height(&self)->f32 {
         #[cfg(windows)]
         if self.plugin_notice_detail_open() { return crate::plugin_notice_ui::DETAIL_HEIGHT; }
-        self.page_content_height() + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
+        self.page_content_height()
+            + if self.page_shortcuts_enabled() { PAGE_SHORTCUT_ROW_H } else { 0.0 }
+            + if self.download_row_enabled() { DOWNLOAD_ROW_H } else { 0.0 }
     }
+
+    /// 是否有需要占用一行的活跃下载（关闭功能 / 侧边停靠时不占位）。
+    #[cfg(windows)]
+    pub(crate) fn download_row_enabled(&self) -> bool { self.settings.xunlei_enabled && !self.downloads.is_empty() && !self.side() }
+    #[cfg(not(windows))]
+    pub(crate) fn download_row_enabled(&self) -> bool { false }
 
     fn page_content_height(&self)->f32 {
         #[cfg(feature="sdk-js")]
@@ -2317,14 +2342,17 @@ impl App {
         self.notice_width.target=notice_target;
         if self.compact_notices(){self.notice_width.step(dt);}else{self.notice_width.snap(0.0);self.notice_details=false;}
         self.update_media(env,&ctx);
+        #[cfg(windows)] { self.downloads = if self.settings.xunlei_enabled { env.downloads.clone() } else { Vec::new() }; }
         let bell=self.notification_bell().is_some()&&!self.compact_notices();
         self.resident_power=(env.battery,env.charging);
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
         let performance_bar=self.performance_on_bar();
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
             (if self.open {self.page==PERFORMANCE_PAGE} else {performance_bar && self.notice.is_none() && !self.island_lyrics_active()});
-        let performance_detail=performance_visible && self.open && self.page==PERFORMANCE_PAGE;
-        self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible,performance_detail,&ctx);
+        // 全屏看板要显示磁盘分区容量，开启时一并采集详情（volumes 只在 detail 下统计）。
+        let present_detail = self.settings.present_enabled;
+        let performance_detail= (performance_visible && self.open && self.page==PERFORMANCE_PAGE) || present_detail;
+        self.performance.tick(self.module_on(PERFORMANCE_PAGE),performance_visible || present_detail,performance_detail,&ctx);
         // 鼠标移开收起再移回来，接着看刚才的详情；切到别的页面才回到设置里的起始页。
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if performance_bar {layout.add_performance(self.settings.performance_bar.width(self.settings.performance_metrics));}
@@ -3991,6 +4019,10 @@ impl App {
             self.page_title(self.page, c);
             self.render_page(self.page, c, c, env, cmds);
         }
+        // 顶部常驻快捷方式图标栏：所有页面可见，点击直接启动。
+        if !in_tx { self.shortcuts_bar(c, cmds); }
+        // 底部常驻下载进度行：有活跃迅雷任务时占一行。
+        #[cfg(windows)] { if !in_tx { self.downloads_bar(c); } }
         self.nav(c);
         if self.page==0 && c.live {self.draw_music_volume(c,cmds);}
         in_tx
@@ -4570,6 +4602,43 @@ impl App {
             self.pet.react(PetState::Happy);
             self.shelf_first = self.shelf.items.len().saturating_sub(5);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 岛体常驻快捷方式：拖入 / 增删 / 排序，设置页与岛体图标栏共用。
+    // ------------------------------------------------------------------
+
+    /// 把一批路径加入快捷方式（去重、限量）。返回 (新增, 重复, 超限/无效)。
+    pub(crate) fn add_shortcuts(&mut self, files: Vec<PathBuf>) -> (usize, usize, usize) {
+        let (mut added, mut duplicate, mut failed) = (0, 0, 0);
+        for p in files {
+            if !p.exists() { failed += 1; continue; }
+            if self.settings.shortcuts.iter().any(|s| s.path == p) { duplicate += 1; continue; }
+            if self.settings.shortcuts.len() >= crate::model::MAX_SHORTCUTS { failed += 1; continue; }
+            self.settings.shortcuts.push(crate::model::Shortcut { path: p, name: String::new() });
+            added += 1;
+        }
+        if added > 0 { self.settings.save(); }
+        (added, duplicate, failed)
+    }
+
+    /// 删除下标的快捷方式。
+    pub(crate) fn remove_shortcut(&mut self, index: usize) {
+        if index < self.settings.shortcuts.len() {
+            let sc = self.settings.shortcuts.remove(index);
+            self.icons.remove(&sc.path);
+            self.settings.save();
+        }
+    }
+
+    /// 把快捷方式从 `from` 移到 `to`（拖拽排序），返回是否发生变化。
+    pub(crate) fn reorder_shortcut(&mut self, from: usize, to: usize) -> bool {
+        let len = self.settings.shortcuts.len();
+        if from >= len || to >= len || from == to { return false; }
+        let item = self.settings.shortcuts.remove(from);
+        self.settings.shortcuts.insert(to.min(len - 1), item);
+        self.settings.save();
+        true
     }
 
     /// 待办输入框：真正的 egui 文本框，放在待办卡片顶部那一行。

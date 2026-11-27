@@ -21,12 +21,14 @@ pub struct Card<'a> {
     pub origin: Pos2,
     pub s: f32,
     pub live: bool,
+    /// 字号增强系数：只给小屏全屏看板调大，主界面保持 1.0。
+    pub font_boost: f32,
 }
 
 impl<'a> Card<'a> {
     pub fn new(ui: &'a egui::Ui, origin: Pos2, clip: Rect) -> Self {
         let painter = ui.painter().with_clip_rect(clip);
-        Self { ui, painter, origin, s: 1.0, live: true }
+        Self { ui, painter, origin, s: 1.0, live: true, font_boost: 1.0 }
     }
 
     pub fn pos(&self, x: f32, y: f32) -> Pos2 {
@@ -86,7 +88,7 @@ impl<'a> Card<'a> {
 
     // ---------- 文字（y 一律是基线，跨字体对齐稳定） ----------
     pub fn font(&self, size: f32, w: W) -> FontId {
-        font(size * self.s, w)
+        font(size * self.s * self.font_boost, w)
     }
     /// 测量、绘制、截断、折行都经过这里：维语等从右往左的文字在这里做连写和方向转换（#200）。
     /// 截断（`fit`）按阅读顺序截、再转换，省略号自然落在从右往左阅读的末尾（最左边）。

@@ -319,7 +319,7 @@ impl Window {
 }
 #[derive(Clone, Debug, Default)]
 #[derive(serde::Serialize,serde::Deserialize)]
-pub struct Snapshot {#[serde(default)]pub kiro:Option<kiro::Details>,pub plan:String,pub windows:Vec<Window>,pub extra:Vec<Window>,pub at:i64,pub wallet:Option<deepseek::Wallet>,pub credits:Option<workbuddy::Credits>,#[serde(default)] pub relay:Option<relay::Quota>,#[serde(default,skip_serializing_if="Option::is_none")] pub antigravity:Option<antigravity::Details>}
+pub struct Snapshot {#[serde(default)]pub kiro:Option<kiro::Details>,pub plan:String,pub windows:Vec<Window>,pub extra:Vec<Window>,pub at:i64,pub wallet:Option<deepseek::Wallet>,pub credits:Option<workbuddy::Credits>,#[serde(default)] pub relay:Option<relay::Quota>,#[serde(default,skip_serializing_if="Option::is_none")] pub antigravity:Option<antigravity::Details>,#[serde(default,skip_serializing_if="Option::is_none")] pub checkin:Option<workbuddy::Checkin>,#[serde(default,skip_serializing_if="Option::is_none")] pub buddy:Option<workbuddy::Buddy>}
 impl Account {
     pub(crate) fn can_refresh(&self)->bool{self.enabled&&self.provider!=Provider::ZCode}
 
@@ -523,7 +523,13 @@ fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
     if account.provider.api_key(){return api::fetch(agent,account);}
     if account.provider==Provider::Claude{return claude::fetch(account).map_err(|e|(e,0));}
     if account.provider==Provider::ZCode{return Err((ZCODE_RECONNECT.into(),0));}
-    if account.provider==Provider::WorkBuddy{return workbuddy::fetch(agent,account);}
+    if account.provider==Provider::WorkBuddy{
+        let mut snapshot=workbuddy::fetch(agent,account)?;
+        // 只读附带查询签到 / Buddy 旅行状态；失败只留空，不影响积分主体。
+        let (checkin,buddy)=workbuddy::fetch_extras(agent,account);
+        snapshot.checkin=checkin;snapshot.buddy=buddy;
+        return Ok(snapshot);
+    }
     if account.provider==Provider::DeepSeek{return deepseek::fetch(agent,account);}
     if account.provider==Provider::GrokBot{return grok::fetch(agent,account);}
     if account.provider==Provider::Gemini{return gemini::fetch(agent,account);}

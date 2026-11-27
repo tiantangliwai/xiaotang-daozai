@@ -9,6 +9,8 @@
 #[path="../spike/mod.rs"]
 pub mod sdk_spike;
 pub mod display_layout;
+#[cfg(windows)]
+pub mod present;
 pub mod diagnostics_tool;
 pub mod rtl_text;
 mod mail_privacy;
@@ -20,6 +22,8 @@ mod plugin_notice_settings;
 mod plugin_notice_ui;
 pub mod poll_clock;
 pub mod resources;
+#[cfg(windows)]
+pub mod xunlei;
 pub mod anim;
 pub mod oled_shift;
 pub mod app;

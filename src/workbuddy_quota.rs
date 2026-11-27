@@ -26,6 +26,92 @@ pub fn parse(value:&Value)->Result<Snapshot,String>{
     }else{packages.clear();}
     Ok(Snapshot{plan:data["SubscriptionPackageName"].as_str().unwrap_or_default().into(),credits:Some(Credits{remaining,packages}),at:chrono::Utc::now().timestamp(),..Default::default()})
 }
+/// 只读签到状态（来自 /billing/meter/checkin-activity-status）。
+/// 仅用于提醒，绝不触发签到写操作。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Checkin {
+    pub active: bool,
+    pub today_checked_in: bool,
+    pub streak_days: u32,
+    pub daily_credit: f64,
+    pub today_credit: f64,
+    pub is_streak_day: bool,
+    pub next_streak_day: u32,
+    pub checkin_dates: Vec<String>,
+    pub activity_name: String,
+}
+
+/// 只读 Buddy 旅行状态（来自 /activity/growth/buddy/info）。字段宽松解析，避免官网改版导致主流程失败。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Buddy {
+    pub name: String,
+    pub rarity: String,
+    pub state: String,
+    pub traveling: bool,
+    pub claimable: bool,
+    pub return_at: i64,
+    pub raw: String,
+}
+
+fn num(v:&Value)->f64{
+    v.as_f64().or_else(||v.as_str().and_then(|s|s.parse().ok())).filter(|n|n.is_finite()).unwrap_or(0.0)
+}
+fn u64v(v:&Value)->u64{
+    v.as_u64().or_else(||v.as_str().and_then(|s|s.parse().ok())).unwrap_or(0)
+}
+fn first_str<'a>(v:&'a Value, keys:&[&str])->String{
+    keys.iter().find_map(|k|v.get(*k).and_then(Value::as_str).filter(|s|!s.is_empty())).unwrap_or_default().into()
+}
+fn first_bool(v:&Value,keys:&[&str])->bool{
+    keys.iter().find_map(|k|v.get(*k).and_then(Value::as_bool)).unwrap_or(false)
+}
+
+/// 解析签到状态；非 0 code 或缺 data 一律 None（不影响积分主体展示）。
+pub fn parse_checkin(value:&Value)->Option<Checkin>{
+    if value["code"].as_i64()!=Some(0){return None;}
+    let d=&value["data"];
+    if !d.is_object(){return None;}
+    Some(Checkin{
+        active:d["active"].as_bool().unwrap_or(false),
+        today_checked_in:d["today_checked_in"].as_bool().unwrap_or(false),
+        streak_days:u64v(&d["streak_days"]) as u32,
+        daily_credit:num(&d["daily_credit"]),
+        today_credit:num(&d["today_credit"]),
+        is_streak_day:d["is_streak_day"].as_bool().unwrap_or(false),
+        next_streak_day:u64v(&d["next_streak_day"]) as u32,
+        checkin_dates:d["checkin_dates"].as_array().map(|a|a.iter().filter_map(|v|v.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
+        activity_name:first_str(d,&["activity_name","theme_name","season"]),
+    })
+}
+
+/// 宽松解析 Buddy 旅行状态：官网字段可能嵌套在 travel 子对象里，也可能直接平铺。
+pub fn parse_buddy(value:&Value)->Option<Buddy>{
+    if value["code"].as_i64()!=Some(0){return None;}
+    let d=&value["data"];
+    if !d.is_object(){return None;}
+    let travel=d.get("travel").filter(|v|v.is_object());
+    let base=travel.unwrap_or(d);
+    let state=first_str(base,&["status","state","phase","travel_status"]);
+    let traveling=first_bool(base,&["traveling","is_traveling","on_travel","in_travel"])
+        || matches!(state.as_str(),"traveling"|"travel"|"on_travel"|"away");
+    let claimable=first_bool(base,&["claimable","can_claim","reward_claimable","has_reward"])
+        || matches!(state.as_str(),"claimable"|"back"|"returned"|"finished");
+    let return_at={
+        u64v(&base["return_at"]).max(u64v(&base["back_at"]))
+            .max(u64v(&base["end_time"])).max(u64v(&base["travel_end_time"]))
+            .max(u64v(&base["arrival_at"])) as i64
+    };
+    Some(Buddy{
+        name:first_str(d,&["name","pet_name","buddy_name","nickname"]),
+        rarity:first_str(d,&["rarity","grade","level"]),
+        state,
+        traveling,
+        claimable,
+        return_at,
+        raw:d.to_string().chars().take(200).collect(),
+    })
+}
+
 fn valid_origin(origin:&str)->bool{matches!(origin,"https://www.codebuddy.cn"|"https://www.workbuddy.cn")}
 fn slot(uid:&str)->String{ring::digest::digest(&ring::digest::SHA256,uid.as_bytes()).as_ref().iter().map(|b|format!("{b:02x}")).collect()}
 #[derive(serde::Serialize,serde::Deserialize)]
@@ -53,18 +139,23 @@ pub fn forget(account:&Account){
     if let Some(path)=account.slot.as_deref().and_then(|id|session_path(id).ok()){let _=std::fs::remove_file(path);}
 }
 const SUMMARY:&str="/billing/meter/get-user-resource-summary";
+/// 只读签到活动状态（不是签到写接口 daily-checkin）。
+const CHECKIN_STATUS:&str="/billing/meter/checkin-activity-status";
+/// 只读 Buddy 旅行状态。
+const BUDDY_INFO:&str="/activity/growth/buddy/info";
 enum Failure { Transport, Expired, Message(String) }
 impl Failure {
     fn message(self)->String{match self{Self::Transport=>"暂时无法连接 WorkBuddy 官网".into(),Self::Expired=>"官网登录已过期，请重新连接 WorkBuddy".into(),Self::Message(s)=>s}}
 }
 fn api(agent:&ureq::Agent,session:&Session,path:&str)->Result<Value,Failure>{
     let url=format!("{}{path}",session.origin);
-    let mut req=agent.request(if path==SUMMARY{"POST"}else{"GET"},&url)
+    let post=path==SUMMARY || path==CHECKIN_STATUS;
+    let mut req=agent.request(if post{"POST"}else{"GET"},&url)
         .set("User-Agent",&session.ua).set("Cookie",&session.cookie).set("Accept","application/json").set("X-Client-Platform","web");
     if let Some(auth)=&session.auth{
         req=req.set("Authorization",&format!("Bearer {}",auth.access_token)).set("X-User-Id",&auth.uid).set("X-Domain",&auth.domain);
     }
-    let response=if path==SUMMARY{req.set("Content-Type","application/json").send_string("{}")}else{req.call()}.map_err(|e|match e{
+    let response=if post{req.set("Content-Type","application/json").send_string("{}")}else{req.call()}.map_err(|e|match e{
         ureq::Error::Status(401,_)=>Failure::Expired,
         ureq::Error::Status(code,_)=>Failure::Message(format!("WorkBuddy 官网返回 {code}，请稍后重试")),
         _=>Failure::Transport
@@ -178,6 +269,56 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
     }
     Err(("WorkBuddy 登录已过期或尚未连接，请点击重新连接".into(),60))
 }
+
+/// 为只读查询取一个可用会话：优先本机客户端 token，其次保存的浏览器授权会话。
+/// 不主动写任何文件；过期会话不自动刷新（刷新属于写操作，交给正常积分刷新流程）。
+fn readonly_session(agent:&ureq::Agent,account:&Account)->Result<Session,Failure>{
+    let id=account.slot.as_deref().ok_or(Failure::Message("请连接 WorkBuddy 账号".into()))?;
+    // 本机客户端会话：直接构造，等同 local_snapshot 的鉴权头来源。
+    if let Some(base)=std::env::var_os("LOCALAPPDATA") {
+        let path=std::path::PathBuf::from(base).join("CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info");
+        if !path.with_extension("info.logged-out").exists() {
+            if let Ok(raw)=std::fs::read(&path){
+                if let Ok(root)=serde_json::from_slice::<Value>(&raw){
+                    let uid=root.pointer("/account/uid").and_then(Value::as_str).unwrap_or_default();
+                    if !uid.is_empty() && slot(uid)==id
+                        && root.pointer("/account/isCurrentOneIdEnterprise")!=Some(&Value::Bool(true)){
+                        if let Some(token)=root.pointer("/auth/accessToken").and_then(Value::as_str).filter(|s|!s.is_empty()){
+                            return Ok(Session{
+                                origin:"https://www.codebuddy.cn".into(),
+                                ua:String::new(),cookie:String::new(),
+                                auth:Some(Auth{access_token:token.into(),refresh_token:String::new(),
+                                    domain:root.pointer("/auth/domain").and_then(Value::as_str).unwrap_or_default().into(),uid:uid.into()}),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 保存的浏览器授权会话。
+    let path=session_path(id).map_err(Failure::Message)?;
+    let bytes=std::fs::read(&path).map_err(|_|Failure::Message("请连接 WorkBuddy 账号".into()))?;
+    let raw=super::gemini::protect(&bytes,false).map_err(|_|Failure::Message("会话无效".into()))?;
+    let mut session:Session=serde_json::from_slice(&raw).map_err(|_|Failure::Message("会话无效".into()))?;
+    if !valid_origin(&session.origin){return Err(Failure::Message("WorkBuddy 登录来源无效".into()));}
+    // 校验绑定账号一致。
+    if let Some(auth)=&session.auth{ if slot(&auth.uid)!=id{return Err(Failure::Message("账号不匹配".into()));} }
+    else { let _=verified(agent,&session,id).map_err(|_|Failure::Message("账号不匹配".into()))?; }
+    Ok(session)
+}
+
+/// 只读拉取签到状态与 Buddy 旅行状态。任何失败都返回 None，绝不影响积分主体，也绝不触发写接口。
+pub fn fetch_extras(agent:&ureq::Agent,account:&Account)->(Option<Checkin>,Option<Buddy>){
+    let session=match readonly_session(agent,account){Ok(s)=>s,Err(_)=>return (None,None)};
+    let checkin=with_transport_retry(agent,&session.origin,|a|api(a,&session,CHECKIN_STATUS).map_err(|e|match e{
+        Failure::Transport=>Failure::Transport,other=>other}))
+        .ok().and_then(|v|parse_checkin(&v));
+    let buddy=with_transport_retry(agent,&session.origin,|a|api(a,&session,BUDDY_INFO))
+        .ok().and_then(|v|parse_buddy(&v));
+    (checkin,buddy)
+}
+
 #[cfg(windows)]
 #[path="workbuddy_login.rs"]
 mod login;
@@ -255,5 +396,18 @@ impl Connect {
         let s=parse(&json!({"code":0,"data":{"Packages":[{"PackageCode":"base","CycleRemainCapacity":"1200"},{"PackageCode":"gift","CycleRemainCapacity":80}]}})).unwrap();let c=s.credits.unwrap();assert_eq!(c.remaining,1280.0);assert_eq!(c.compact(),"1.28k");assert_eq!(c.full(),"1,280");
         for v in [json!({"code":0}),json!({"code":401}),json!({"code":0,"data":{"Packages":[{}]}}),json!({"code":0,"data":{"Packages":[{"CycleRemainCapacity":-1}]}})]{assert!(parse(&v).is_err());}
         assert_eq!(parse(&json!({"code":0,"data":{"Packages":[]}})).unwrap().credits.unwrap().remaining,0.0);
+    }
+    #[test]fn checkin_status_parses_fields_and_rejects_errors(){
+        let c=parse_checkin(&json!({"code":0,"data":{"active":true,"today_checked_in":false,"streak_days":4,"daily_credit":100,"today_credit":0,"is_streak_day":false,"next_streak_day":7,"checkin_dates":["2026-11-20","2026-11-21"],"activity_name":"Buddy 加油站"}})).unwrap();
+        assert!(c.active && !c.today_checked_in);assert_eq!(c.streak_days,4);assert_eq!(c.daily_credit,100.0);assert_eq!(c.next_streak_day,7);assert_eq!(c.checkin_dates.len(),2);assert_eq!(c.activity_name,"Buddy 加油站");
+        assert!(parse_checkin(&json!({"code":401})).is_none());
+        assert!(parse_checkin(&json!({"code":0})).is_none());
+    }
+    #[test]fn buddy_status_parses_flat_and_nested_travel(){
+        let flat=parse_buddy(&json!({"code":0,"data":{"name":"暴富喵","rarity":"UR","status":"claimable","can_claim":true,"end_time":1764000000}})).unwrap();
+        assert_eq!(flat.name,"暴富喵");assert_eq!(flat.rarity,"UR");assert!(flat.claimable && !flat.traveling);assert_eq!(flat.return_at,1764000000);
+        let nested=parse_buddy(&json!({"code":0,"data":{"name":"拿铁喵","travel":{"traveling":true,"status":"traveling","back_at":1764003600}}})).unwrap();
+        assert!(nested.traveling && !nested.claimable);assert_eq!(nested.return_at,1764003600);
+        assert!(parse_buddy(&json!({"code":0})).is_none());
     }
 }

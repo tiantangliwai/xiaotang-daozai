@@ -905,6 +905,8 @@ impl MediaMemory {
 pub struct Poller {
     enabled:Arc<std::sync::atomic::AtomicBool>,stop:Arc<std::sync::atomic::AtomicBool>,worker:Option<std::thread::JoinHandle<()>>,
     interval_ms:Arc<std::sync::atomic::AtomicU32>,
+    /// 仅从网易云音乐读取播放状态（忽略系统会话里的其他播放器与其他原生 Reader）。
+    netease_only:Arc<std::sync::atomic::AtomicBool>,
 }
 /// 看着音乐页或刚点过播放控制时的采样间隔，与改版前一致。
 pub const POLL_FAST:Duration=Duration::from_millis(250);
@@ -916,6 +918,11 @@ pub const POLL_BACKGROUND:Duration=Duration::from_millis(1000);
 fn idle_interval(requested:u32)->u32{requested.saturating_mul(4).clamp(1000,2000)}
 impl Poller {
     pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){self.enabled.store(enabled,order);}
+    /// 是否只从网易云读取播放状态；切换后立即唤醒采样线程刷新。
+    pub fn set_netease_only(&self,only:bool){
+        self.netease_only.store(only,std::sync::atomic::Ordering::Relaxed);
+        if let Some(worker)=&self.worker{worker.thread().unpark();}
+    }
     /// 调整采样间隔；变快时立即唤醒采样线程补查一次，展开音乐页或点控制按钮后马上看到最新状态。
     pub fn set_interval(&self,interval:Duration){
         let ms=interval.as_millis().clamp(50,10_000) as u32;
@@ -936,6 +943,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
     let active=enabled.clone();
     let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));let stopped=stop.clone();
     let interval_ms=Arc::new(std::sync::atomic::AtomicU32::new(POLL_FAST.as_millis() as u32));let requested=interval_ms.clone();
+    let netease_only=Arc::new(std::sync::atomic::AtomicBool::new(false));let only_flag=netease_only.clone();
     let worker=crate::resources::POLLER.spawn(move || {
         let _apartment=init_winrt();
         let mut artwork=ArtworkCache::default();
@@ -961,9 +969,13 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
                 if let Ok(mut current)=state.lock(){if !current.title.is_empty(){*current=NowPlaying::default();ctx.request_repaint();}}
                 std::thread::park_timeout(Duration::from_millis(250));continue;
             }
-            let system=query(&mut artwork);
+            // 绑定网易云时：系统会话只保留来源为 cloudmusic 的，原生 Reader 只读网易云日志。
+            let only_netease=only_flag.load(std::sync::atomic::Ordering::Relaxed);
+            let system=query(&mut artwork).filter(|m|!only_netease || m.source.eq_ignore_ascii_case("cloudmusic.exe"));
             #[cfg(windows)]
-            let native=netease.poll().into_iter().chain(bodian.poll()).chain(kuwo.poll()).min_by_key(media_rank);
+            let native=if only_netease {netease.poll()} else {
+                netease.poll().into_iter().chain(bodian.poll()).chain(kuwo.poll()).min_by_key(media_rank)
+            };
             #[cfg(windows)]
             let native_pending=netease.pending();
             #[cfg(not(windows))]
@@ -1003,7 +1015,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
             std::thread::park_timeout(Duration::from_millis(wait.into()));
         }
     });
-    Poller{enabled,stop,worker,interval_ms}
+    Poller{enabled,stop,worker,interval_ms,netease_only}
 }
 
 #[cfg(test)]

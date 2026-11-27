@@ -961,6 +961,83 @@ impl App {
         }
     }
 
+    /// 岛体顶部常驻快捷方式图标栏：位于标题右侧的空白区，点一下直接启动目标。
+    /// 只在有快捷方式且开关打开时绘制；图标复用置物架的图标缓存。
+    pub(crate) fn shortcuts_bar(&mut self, c: &Card, cmds: &mut Vec<Cmd>) {
+        if !self.settings.show_shortcuts || self.settings.shortcuts.is_empty() { return; }
+        // 侧边停靠的头部布局不同，常驻栏只在顶部 / 底部停靠的水平面板上绘制。
+        if self.side() { return; }
+        let n = self.settings.shortcuts.len().min(crate::model::MAX_SHORTCUTS);
+        let slot = 26.0f32;
+        let size = 18.0f32;
+        let cy = 17.0f32;
+        // 标题最多占约 110（如「系统性能」+ 两段），设置齿轮在 380；图标栏落在中间。
+        let start_x = 128.0f32;
+        // 若图标较多，整体右对齐到齿轮左侧，避免盖住标题。
+        let total = slot * n as f32;
+        let x0 = if start_x + total > 372.0 { 372.0 - total } else { start_x };
+        // 先预取图标，避免在 hit 回调里同时借用 self 与 c。
+        let paths: Vec<std::path::PathBuf> = self.settings.shortcuts.iter().take(n).map(|s| s.path.clone()).collect();
+        let labels: Vec<String> = self.settings.shortcuts.iter().take(n).map(|s| s.label()).collect();
+        for (i, path) in paths.iter().enumerate() {
+            let cx = x0 + slot * i as f32 + slot / 2.0;
+            let id = ("shortcut-launch", i, path.clone());
+            let hit = c.hit(cx - slot / 2.0 + 1.0, cy - 10.0, slot - 2.0, 20.0, id)
+                .on_hover_text(format!("启动：{}\n{}", labels[i], path.display()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let (hover, press) = c.hover_t(&hit);
+            if hover > 0.003 {
+                c.fill(cx - 11.0, cy - 11.0, 22.0, 22.0, 7.0, Color32::from_white_alpha((hover * 30.0) as u8));
+            }
+            let cc = c.scaled(cx, cy, 1.0 - 0.10 * press).faded(1.0 - 0.15 * press);
+            let tex = self.icons.get(c.ui.ctx(), path).and_then(|p| p.image);
+            if let Some(tex) = tex {
+                let s = tex.size_vec2();
+                let k = size / s.x.max(s.y);
+                let r = Rect::from_center_size(c.pos(cx, cy), s * k * cc.s);
+                cc.painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            } else {
+                paint::file_glyph(&cc, paint::file_kind(path), cx, cy, size);
+            }
+            if hit.clicked() {
+                if path.exists() { cmds.push(Cmd::Open(path.clone())); }
+            }
+        }
+    }
+
+    /// 岛体底部常驻下载进度行：有活跃迅雷任务时占一行，展示进度 / 速度 / 剩余时间。
+    /// 纯只读，不做暂停或删除；无任务时不绘制也不占位（由 expanded_height 控制）。
+    #[cfg(windows)]
+    pub(crate) fn downloads_bar(&mut self, c: &Card) {
+        if !self.download_row_enabled() { return; }
+        let Some(d) = self.downloads.first().cloned() else { return; };
+        let row_h = 20.0f32;
+        let shortcut_h = if self.page_shortcuts_enabled() { crate::app::PAGE_SHORTCUT_ROW_H } else { 0.0 };
+        let base = self.page_height.pos - shortcut_h - row_h;
+        let x = 15.0f32;
+        let w = crate::app::PW - 30.0;
+        let pct = d.progress.round() as u32;
+        let name = c.fit(&d.name, 10.0, W::Regular, 200.0);
+        c.text(x, base + 11.0, &name, 10.0, W::Regular, theme::WHITE, H::Left);
+        // 右侧：百分比 + 速度 + 剩余时间，右对齐到面板边缘。
+        let detail = if d.eta_text().is_empty() {
+            format!("{pct}% · {}", d.speed_text())
+        } else {
+            format!("{pct}% · {} · 剩 {}", d.speed_text(), d.eta_text())
+        };
+        c.text(x + w, base + 11.0, &detail, 9.5, W::Regular, theme::GRAY, H::Right);
+        // 进度条：名称下方一条细轨，绿色填充表示已下载比例。
+        let bar_y = base + 15.0;
+        let bar_h = 2.5f32;
+        c.fill(x, bar_y, w, bar_h, bar_h / 2.0, theme::TRACK);
+        let filled = (w * (d.progress / 100.0).clamp(0.0, 1.0)).max(bar_h);
+        c.fill(x, bar_y, filled, bar_h, bar_h / 2.0, theme::GREEN);
+        // 多个任务时给个数量提示，不占额外行。
+        if self.downloads.len() > 1 {
+            c.text(x + w, base - 1.0, &format!("{} 个下载中", self.downloads.len()), 8.5, W::Regular, theme::DIM, H::Right);
+        }
+    }
+
     fn file_icon_at(&mut self, c: &Card, p: &std::path::Path, cx: f32, cy: f32, sz: f32) {
         let tex=self.icons.get(c.ui.ctx(),p).and_then(|preview|preview.image);
         if let Some(tex) = tex {

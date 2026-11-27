@@ -30,6 +30,8 @@ pub static NATIVE_LYRICS:Lane=Lane::new("daozai-native-lyrics",2);
 pub static CONTROL:Lane=Lane::new("daozai-control",1);
 /// 音量混合器读写；驱动卡住时最多占住这一个线程。
 pub static VOLUME:Lane=Lane::new("daozai-volume",1);
+/// 迅雷下载进度只读采样，独立于媒体 poller，避免抢媒体线程名额。
+pub static DOWNLOADS:Lane=Lane::new("daozai-downloads",1);
 pub static ASYNC:Lane=Lane::new("winrt-request",4);
 pub static ASYNC_ARTWORK:Lane=Lane::new("winrt-artwork",2);
 static MONITOR:Lane=Lane::new("daozai-diagnostics",1);
