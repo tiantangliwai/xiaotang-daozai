@@ -878,13 +878,31 @@ pub fn pick_folder_for(title:&str) -> Result<Option<std::path::PathBuf>> {
     Ok(pick_items_for(title,FOS_PICKFOLDERS | FOS_PATHMUSTEXIST)?.into_iter().next())
 }
 
+/// 找一个可见的岛仔窗口作为文件对话框的父窗口。
+/// 全屏展示时看板窗口置顶、无父对话框会被它盖住，用户只听见提示音却看不到弹窗。
+/// 优先用设置窗口，其次主岛体；都找不到就用桌面（None）。
+fn dialog_owner() -> HWND {
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+        for title in [w!("岛仔设置"), w!("岛仔")] {
+            let Ok(hwnd) = FindWindowW(None, title) else { continue };
+            if !hwnd.0.is_null() && IsWindowVisible(hwnd).as_bool() {
+                return hwnd;
+            }
+        }
+        HWND::default()
+    }
+}
+
 fn pick_items_for(title:&str,options:windows::Win32::UI::Shell::FILEOPENDIALOGOPTIONS) -> Result<Vec<std::path::PathBuf>> {
     unsafe {
         use windows::Win32::UI::Shell::*;
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
         dialog.SetOptions(FOS_FORCEFILESYSTEM | options)?;
         dialog.SetTitle(&HSTRING::from(title))?;
-        if let Err(e) = dialog.Show(None) {
+        let owner = dialog_owner();
+        if let Err(e) = dialog.Show(owner) {
             if e.code().0 as u32 == 0x800704c7 {
                 return Ok(vec![]);
             }

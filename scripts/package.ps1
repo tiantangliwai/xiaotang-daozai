@@ -1,4 +1,4 @@
-﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory)
+﻿param([switch]$SkipBuild, [string]$Executable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$SetupScript)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
@@ -51,7 +51,8 @@ try {
     if (-not $OutputDirectory) { $OutputDirectory = Join-Path $projectRoot 'dist' }
     $outputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
     $stagingDirectory = Join-Path $outputDirectory $packageName
-    if (Test-Path -LiteralPath $stagingDirectory) { throw 'Package directory already exists' }
+    # 上次打包留下的 staging 目录是纯构建产物，重打包时直接清理，保证脚本可反复执行。
+    if (Test-Path -LiteralPath $stagingDirectory) { [IO.Directory]::Delete($stagingDirectory, $true) }
     New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
     Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $stagingDirectory 'daozai.exe')
     # ZIP 保留给免安装使用和应用内更新；普通用户只需下载安装 EXE。
@@ -60,10 +61,14 @@ try {
     }
     # 免安装包没有开始菜单：附带一个只调用 daozai.exe --collect-diagnostics 的 cmd，岛仔打不开时双击收集。
     Copy-Item -LiteralPath (Join-Path $projectRoot 'installer\收集岛仔诊断.cmd') -Destination $stagingDirectory
+    # NSIS 3.x 对无 BOM 的 UTF-8 脚本会按 GBK 误读脚本里的中文（版权声明等）。
+    # 允许外部传入带 UTF-8 BOM 的脚本副本；默认仍用仓库里的 setup.nsi。
+    if (-not $SetupScript) { $SetupScript = Join-Path $projectRoot 'installer\setup.nsi' }
     $setup = Join-Path $outputDirectory "Daozai-Setup-v$version-x64.exe"
-    & $NsisCompiler /V2 /WX "/DAPP_VERSION=$version" "/DPROJECT_DIR=$projectRoot" "/DSOURCE_EXE=$($binary.FullName)" "/DOUTPUT_FILE=$setup" (Join-Path $projectRoot 'installer\setup.nsi')
+    & $NsisCompiler /V2 /WX "/DAPP_VERSION=$version" "/DPROJECT_DIR=$projectRoot" "/DSOURCE_EXE=$($binary.FullName)" "/DOUTPUT_FILE=$setup" $SetupScript
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
     $archive = Join-Path $outputDirectory "$packageName.zip"
+    if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
     Compress-Archive -LiteralPath $stagingDirectory -DestinationPath $archive
     @($setup, $archive) | ForEach-Object {
         $checksum = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()

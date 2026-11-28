@@ -1675,8 +1675,8 @@ pub(crate) const SETTINGS_TAB_SHORTCUTS: usize = 19;
 /// 插件和关于固定在左下角，上方一条细线和功能页分开。
 /// 第四列是这一项之前的分组标题。
 const SETTINGS_GROUPS: [(&str,usize,usize,&str);16 + cfg!(feature="sdk-js") as usize] = [
-    ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""), ("快捷与下载",SETTINGS_TAB_SHORTCUTS,SETTINGS_TAB_SHORTCUTS,""),
-    ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""),
+    ("通用",0,0,"岛仔"), ("外观",SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_APPEARANCE,""), ("位置",SETTINGS_TAB_POSITION,SETTINGS_TAB_POSITION,""), ("页面管理",SETTINGS_TAB_PAGES,SETTINGS_TAB_PAGES,""),
+    ("音乐",1,1,"功能"), ("专注与健康",2,3,""), ("待办与置物",4,5,""), ("消息提醒",6,6,""), ("邮箱",7,7,""), ("日程",8,8,""), ("AI 额度",11,11,""), ("天气",12,12,""), ("系统性能",15,15,""), ("无线设备",SETTINGS_TAB_WIRELESS,SETTINGS_TAB_WIRELESS,""), ("快捷与下载",SETTINGS_TAB_SHORTCUTS,SETTINGS_TAB_SHORTCUTS,""),
     #[cfg(feature="sdk-js")] ("插件",SETTINGS_TAB_PLUGINS,SETTINGS_TAB_PLUGINS,""),
     ("关于",9,9,""),
 ];
@@ -1791,6 +1791,35 @@ impl App {
         }
     }
 
+    /// 自绘拖拽手柄（2 列 × 3 行的圆点）。不依赖字体，避免 ⠿ 这类符号缺字显示成方框。
+    fn drag_handle_dots(ui: &mut egui::Ui, color: Color32) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
+        let p = ui.painter();
+        for col in 0..2 {
+            for row in 0..3 {
+                let cx = rect.left() + 3.0 + col as f32 * 6.0;
+                let cy = rect.top() + 3.0 + row as f32 * 5.0;
+                p.circle_filled(egui::pos2(cx, cy), 1.3, color);
+            }
+        }
+        response.on_hover_cursor(egui::CursorIcon::Grab)
+    }
+
+    /// 自绘删除按钮（一个叉号）。不依赖字体，避免 ✕ 缺字显示成方框。
+    fn cross_button(ui: &mut egui::Ui) -> egui::Response {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+        let visuals = ui.visuals();
+        let bg = if response.hovered() { visuals.widgets.hovered.bg_fill } else { visuals.widgets.inactive.bg_fill };
+        let stroke_col = if response.hovered() { visuals.widgets.hovered.text_color() } else { visuals.widgets.inactive.text_color() };
+        let p = ui.painter();
+        p.rect_filled(rect, visuals.widgets.inactive.corner_radius, bg);
+        let s = egui::Stroke::new(1.4, stroke_col);
+        let m = 4.5;
+        p.line_segment([egui::pos2(rect.left() + m, rect.top() + m), egui::pos2(rect.right() - m, rect.bottom() - m)], s);
+        p.line_segment([egui::pos2(rect.right() - m, rect.top() + m), egui::pos2(rect.left() + m, rect.bottom() - m)], s);
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
     /// 设置页「快捷方式」：拖入文件、拖拽排序、重命名与删除。
     /// 岛体顶部图标栏直接读取 `settings.shortcuts`，这里改完立即保存。
     fn shortcuts_settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -1840,7 +1869,7 @@ impl App {
                 let _ = &ctx;
             });
             ui.add_space(3.0);
-            ui.add(egui::Label::new(egui::RichText::new("把桌面快捷方式 / 程序 / 文件夹直接拖到这个窗口即可添加；按住左侧手柄拖动可调整顺序。")
+            ui.add(egui::Label::new(egui::RichText::new("点右上角「选择文件…」添加程序 / 快捷方式（可多选）；也可以把文件直接拖进这个窗口。按住左侧六点手柄可调整顺序，右侧叉号删除。")
                 .size(10.5).color(settings_color(&ctx, Color32::from_gray(150), Color32::from_gray(90)))).wrap());
             if !self.shortcut_note.is_empty() {
                 ui.label(egui::RichText::new(&self.shortcut_note).size(10.5)
@@ -1862,9 +1891,9 @@ impl App {
                 for (i, sc) in self.settings.shortcuts.iter().enumerate() {
                     // 拖拽排序：手柄作为源，整行作为放置目标。
                     let handle_id = format!("shortcut-handle-{i}");
+                    let handle_color = settings_color(&ctx, Color32::from_gray(180), Color32::from_gray(90));
                     ui.dnd_drag_source(egui::Id::new(&handle_id), i, |ui| {
-                        ui.label(egui::RichText::new("⠿").size(15.0)
-                            .color(settings_color(&ctx, Color32::from_gray(180), Color32::from_gray(90))));
+                        Self::drag_handle_dots(ui, handle_color);
                     });
                     let (_inner, dropped) = ui.dnd_drop_zone::<usize, _>(egui::Frame::none(), |ui| {
                         ui.horizontal(|ui| {
@@ -1873,7 +1902,9 @@ impl App {
                             if let Some(tex) = tex {
                                 ui.image((tex.id(), egui::vec2(18.0, 18.0)));
                             } else {
-                                ui.label("▫");
+                                // 自绘占位方框，避免 ▫ 缺字成方框（本身就看不见了）。
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                                ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::from_gray(140)), egui::StrokeKind::Outside);
                             }
                             let label = sc.label();
                             ui.label(egui::RichText::new(&label).size(12.0));
@@ -1883,7 +1914,7 @@ impl App {
                         move_from = Some(*from);
                         move_to = Some(i);
                     }
-                    if ui.small_button("✕").clicked() { remove_at = Some(i); }
+                    if Self::cross_button(ui).clicked() { remove_at = Some(i); }
                     ui.end_row();
                 }
             });

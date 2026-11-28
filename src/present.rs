@@ -291,7 +291,9 @@ fn draw_board(
     base.text(xs[0] + 128.0, y1 + 88.0, &credits.1, 17.0, W::Regular, alpha(theme::WHITE, 0.6), H::Left);
     base.text(xs[0] + 128.0, y1 + 134.0, &credits.0, 42.0, W::Bold, theme::WHITE, H::Left);
     if let Some(today) = today_used_text(app) {
-        base.text(xs[0] + 128.0, y1 + 166.0, &today, 16.0, W::Semibold, alpha(C_CREDIT, 0.9), H::Left);
+        // 原用品牌紫 C_CREDIT 叠在紫色玻璃上，同色对比度太低看不清；
+        // 提亮为淡紫白，既保留积分主题色又保证可读性。
+        base.text(xs[0] + 128.0, y1 + 166.0, &today, 16.0, W::Semibold, mix(C_CREDIT, theme::WHITE, 0.72), H::Left);
     }
     if let Some(check) = checkin_info(app) {
         base.text(xs[0] + 128.0, y1 + 186.0, &check, 14.0, W::Semibold, theme::YELLOW, H::Left);

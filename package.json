@@ -8,6 +8,7 @@
     "dev": "bun run scripts/dev.ts",
     "build": "bun run scripts/dev.ts --build-only",
     "start": "bun run scripts/dev.ts --no-build",
+    "package": "bun run scripts/package.ts",
     "check": "bun --version && bun run scripts/dev.ts --help"
   }
 }
