@@ -4,7 +4,16 @@ use serde_json::Value;
 use std::{io::Read,sync::mpsc,time::Duration};
 #[derive(Clone,Debug)]
 #[derive(serde::Serialize,serde::Deserialize)]
-pub struct Credits {pub remaining:f64,pub packages:Vec<(String,f64)>}
+pub struct Credits {
+    pub remaining:f64,
+    /// 周期累计已用积分（来自资源接口 CycleUsedCapacity）；非官网来源为 0。
+    #[serde(default)]
+    pub used:f64,
+    /// 今日消耗：由本地每日基线推算，None 表示无法推算。
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub today_used:Option<f64>,
+    pub packages:Vec<(String,f64)>,
+}
 impl Credits {
     pub fn compact(&self)->String{super::deepseek::Balance{currency:"CNY".into(),total:self.remaining,granted:0.0,topped_up:0.0}.compact().trim_start_matches('¥').to_owned()}
     pub fn full(&self)->String{let text=super::deepseek::Balance{currency:"CNY".into(),total:self.remaining,granted:0.0,topped_up:0.0}.full(self.remaining);text.trim_start_matches('¥').trim_end_matches('0').trim_end_matches('.').to_owned()}
@@ -12,10 +21,13 @@ impl Credits {
 pub fn parse(value:&Value)->Result<Snapshot,String>{
     if value["code"].as_i64()!=Some(0){return Err("WorkBuddy 积分接口暂未返回结果，请稍后重试".into());}
     let data=&value["data"];let rows=data["Packages"].as_array().ok_or("积分接口缺少资源包数据")?;
-    let mut packages=Vec::new();let mut remaining=0.0;
+    let mut packages=Vec::new();let mut remaining=0.0;let mut used=0.0;
     for row in rows{
         let amount=row["CycleRemainCapacity"].as_f64().or_else(||row["CycleRemainCapacity"].as_str().and_then(|s|s.parse().ok())).filter(|n|n.is_finite()&&*n>=0.0).ok_or("积分余额字段无效")?;
-        remaining+=amount;packages.push((row["PackageCode"].as_str().unwrap_or_default().into(),amount));
+        remaining+=amount;
+        // 周期累计已用：官网字段 CycleUsedCapacity，缺失按 0。
+        used+=num(&row["CycleUsedCapacity"]);
+        packages.push((row["PackageCode"].as_str().unwrap_or_default().into(),amount));
     }
     if !remaining.is_finite(){return Err("积分余额超出范围".into());}
     if let Some(groups)=data["CreditGroups"].as_array(){
@@ -24,7 +36,7 @@ pub fn parse(value:&Value)->Result<Snapshot,String>{
             if let Some(amount)=group["CycleRemainCapacity"].as_f64().or_else(||group["CycleRemainCapacity"].as_str().and_then(|s|s.parse::<f64>().ok())).filter(|n|n.is_finite()&&*n>0.0){packages.push((label.into(),amount));}
         }
     }else{packages.clear();}
-    Ok(Snapshot{plan:data["SubscriptionPackageName"].as_str().unwrap_or_default().into(),credits:Some(Credits{remaining,packages}),at:chrono::Utc::now().timestamp(),..Default::default()})
+    Ok(Snapshot{plan:data["SubscriptionPackageName"].as_str().unwrap_or_default().into(),credits:Some(Credits{remaining,used,today_used:None,packages}),at:chrono::Utc::now().timestamp(),..Default::default()})
 }
 /// 只读签到状态（来自 /billing/meter/checkin-activity-status）。
 /// 仅用于提醒，绝不触发签到写操作。
@@ -235,16 +247,46 @@ fn refresh_auth(agent:&ureq::Agent,session:&Session)->Result<Auth,Failure>{
     if next.access_token.is_empty(){return Err(Failure::Message("WorkBuddy 未返回有效刷新凭据".into()));}
     Ok(next)
 }
+/// 依据基线文件文本与当前累计已用算出今日消耗。
+/// 返回 (今日消耗, 需要写入的新基线)；同日返回 (差分, None)，跨天/首次返回 (0, Some(新基线))。
+fn usage_diff(used:f64,baseline_text:Option<&str>,today:&str)->(f64,Option<String>){
+    let parse_base=|text:&str|->Option<f64>{
+        let mut it=text.trim().split_whitespace();
+        match (it.next(),it.next()){
+            (Some(d),Some(v)) if d==today=>Some(v.parse().unwrap_or(0.0)),
+            _=>None,
+        }
+    };
+    if let Some(base)=baseline_text.and_then(parse_base){
+        return ((used-base).max(0.0),None);
+    }
+    (0.0,Some(format!("{today} {used}")))
+}
+
+/// 用本地每日基线把「周期累计已用」换算成「今日消耗」。
+/// 基线文件按账号槽位隔离，跨天自动重置；只对官网累计已用做差分，签到/加量包不影响。
+fn stamp_today_used(snapshot:&mut Snapshot,account:&Account){
+    let Some(credits)=snapshot.credits.as_mut() else{return;};
+    let Some(slot)=account.slot.as_deref() else{return;};
+    let today=chrono::Local::now().format("%Y-%m-%d").to_string();
+    let dir=super::super::model::config_dir();
+    let file=dir.join(format!("wb-usage-{slot}.txt"));
+    let text=std::fs::read_to_string(&file).ok();
+    let (diff,new_base)=usage_diff(credits.used,text.as_deref(),&today);
+    if let Some(line)=new_base{let _=super::super::model::atomic_write(&file,line.as_bytes());}
+    credits.today_used=Some(diff);
+}
+
 pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
     let id=account.slot.as_deref().ok_or(("请连接 WorkBuddy 浏览器账号".into(),0))?;
-    if let Ok((_,snapshot))=local_snapshot(agent,Some(id)){return Ok(snapshot);}
+    if let Ok((_,snapshot))=local_snapshot(agent,Some(id)){let mut s=snapshot;stamp_today_used(&mut s,account);return Ok(s);}
     let path=session_path(id).map_err(|e|(e,0))?;
     match std::fs::read(&path){
         Ok(bytes)=>{
             let raw=super::gemini::protect(&bytes,false).map_err(|e|(e,30))?;
             let mut session:Session=serde_json::from_slice(&raw).map_err(|_|("保存的 WorkBuddy 会话无效，请重新连接".into(),0))?;
             match query(agent,&session,id){
-                Ok(snapshot)=>return Ok(snapshot),
+                Ok(mut snapshot)=>{stamp_today_used(&mut snapshot,account);return Ok(snapshot);},
                 Err(Failure::Expired)=>{
                     if session.auth.as_ref().is_some_and(|a|!a.refresh_token.is_empty()){
                         match refresh_auth(agent,&session){
@@ -254,7 +296,9 @@ pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>
                                 if std::fs::read(&path).ok().as_deref()==Some(bytes.as_slice()){
                                     save_session(id,&session).map_err(|e|(e,30))?;
                                 }
-                                return query(agent,&session,id).map_err(|e|(e.message(),30));
+                                let mut snap=query(agent,&session,id).map_err(|e|(e.message(),30))?;
+                                stamp_today_used(&mut snap,account);
+                                return Ok(snap);
                             },
                             Err(Failure::Expired)=>{},
                             Err(e)=>return Err((e.message(),30)),
@@ -391,6 +435,25 @@ impl Connect {
         let s:Session=serde_json::from_slice(&super::super::gemini::protect(&bytes,false).unwrap()).unwrap();
         let snapshot=query(&super::super::http_agent(),&s,id).map_err(Failure::message).unwrap();
         assert!(snapshot.credits.is_some());
+    }
+    #[test]fn usage_diff_tracks_same_day_and_resets_across_days(){
+        // 首次：无基线 -> 今日消耗 0，并写入新基线
+        let (d,base)=usage_diff(100.0,None,"2026-11-28");
+        assert_eq!(d,0.0);assert_eq!(base.as_deref(),Some("2026-11-28 100"));
+        // 同日累计已用增加 -> 差值为消耗
+        let (d,base)=usage_diff(137.5,Some("2026-11-28 100"),"2026-11-28");
+        assert_eq!(d,37.5);assert!(base.is_none());
+        // 累计已用回退（周期重置）不为负
+        assert_eq!(usage_diff(50.0,Some("2026-11-28 100"),"2026-11-28").0,0.0);
+        // 跨天 -> 重置基线
+        let (d,base)=usage_diff(200.0,Some("2026-11-27 180"),"2026-11-28");
+        assert_eq!(d,0.0);assert_eq!(base.as_deref(),Some("2026-11-28 200"));
+    }
+    #[test]fn parse_accumulates_cycle_used(){
+        let s=parse(&json!({"code":0,"data":{"Packages":[
+            {"PackageCode":"a","CycleRemainCapacity":"100","CycleUsedCapacity":"40"},
+            {"PackageCode":"b","CycleRemainCapacity":"50","CycleUsedCapacity":"10.5"}]}})).unwrap();
+        let c=s.credits.unwrap();assert_eq!(c.remaining,150.0);assert_eq!(c.used,50.5);assert!(c.today_used.is_none());
     }
     #[test]fn workbuddy_sums_valid_packages_and_rejects_missing_balance(){
         let s=parse(&json!({"code":0,"data":{"Packages":[{"PackageCode":"base","CycleRemainCapacity":"1200"},{"PackageCode":"gift","CycleRemainCapacity":80}]}})).unwrap();let c=s.credits.unwrap();assert_eq!(c.remaining,1280.0);assert_eq!(c.compact(),"1.28k");assert_eq!(c.full(),"1,280");

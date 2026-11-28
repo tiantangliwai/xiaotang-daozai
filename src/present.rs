@@ -288,36 +288,41 @@ fn draw_board(
     base.ring(bx, by, 40.0, 9.0, alpha(mix(C_CREDIT, theme::WHITE, 0.22), 0.78));
     // 环心放一枚「闪耀」星，直观表达积分/奖励，替代原先看不懂的同心圆点
     sparkle(&base, bx, by, 19.0, mix(C_CREDIT, theme::WHITE, 0.55));
-    base.text(xs[0] + 128.0, y1 + 90.0, &credits.1, 17.0, W::Regular, alpha(theme::WHITE, 0.6), H::Left);
-    base.text(xs[0] + 128.0, y1 + 140.0, &credits.0, 42.0, W::Bold, theme::WHITE, H::Left);
+    base.text(xs[0] + 128.0, y1 + 88.0, &credits.1, 17.0, W::Regular, alpha(theme::WHITE, 0.6), H::Left);
+    base.text(xs[0] + 128.0, y1 + 134.0, &credits.0, 42.0, W::Bold, theme::WHITE, H::Left);
+    if let Some(today) = today_used_text(app) {
+        base.text(xs[0] + 128.0, y1 + 166.0, &today, 16.0, W::Semibold, alpha(C_CREDIT, 0.9), H::Left);
+    }
     if let Some(check) = checkin_info(app) {
-        base.text(xs[0] + 128.0, y1 + 170.0, &check, 15.0, W::Semibold, theme::YELLOW, H::Left);
+        base.text(xs[0] + 128.0, y1 + 186.0, &check, 14.0, W::Semibold, theme::YELLOW, H::Left);
     }
-    base.text(xs[0] + 20.0, y1 + 194.0, "账号 > 设置 → 积分", 14.0, W::Regular, alpha(theme::WHITE, 0.35), H::Left);
 
-    // 2. 性能总览（CPU + 内存 + 磁盘IO 整合）
-    // 环只做进度指示；百分比数字移到环外右侧，避免数字压在圆环线条上重合。
+    // 2. 性能总览（CPU / 内存 / 磁盘IO 三段均匀分层，互不重叠）
     titled_icon(&base, xs[1] + 20.0, y1 + 24.0, "性能", C_CPU);
+    // 每段约 55px：圆环缩到 r=20，标签/数值移到环外，段间加细分隔线。
     let cpu = r.cpu.unwrap_or(0.0);
-    gauge(&base, xs[1] + 52.0, y1 + 74.0, 30.0, 8.0, Some(cpu), C_CPU, true);
-    base.text(xs[1] + 96.0, y1 + 54.0, "CPU", 15.0, W::Semibold, alpha(C_CPU, 0.85), H::Left);
-    base.text(xs[1] + col - 20.0, y1 + 60.0, &format!("{cpu:.0}%"), 24.0, W::Bold, C_CPU, H::Right);
+    gauge(&base, xs[1] + 52.0, y1 + 62.0, 20.0, 7.0, Some(cpu), C_CPU, true);
+    base.text(xs[1] + 82.0, y1 + 66.0, "CPU", 16.0, W::Semibold, alpha(C_CPU, 0.9), H::Left);
+    base.text(xs[1] + col - 20.0, y1 + 68.0, &format!("{cpu:.0}%"), 24.0, W::Bold, C_CPU, H::Right);
     let mhz = r.cpu_mhz.map(|v| format!("{v:.0} MHz")).unwrap_or_else(|| "—".into());
-    base.text(xs[1] + 96.0, y1 + 84.0, &mhz, 14.0, W::Regular, alpha(theme::WHITE, 0.65), H::Left);
-    base.text(xs[1] + 96.0, y1 + 104.0, &format!("{} 线程", r.cores.len()), 13.0, W::Regular, alpha(theme::WHITE, 0.45), H::Left);
+    base.text(xs[1] + 82.0, y1 + 85.0, &format!("{mhz} · {} 线程", r.cores.len()), 13.0, W::Regular, alpha(theme::WHITE, 0.55), H::Left);
+    base.hgrad(xs[1] + 20.0, y1 + 93.0, col - 40.0, 1.0, 0.5, alpha(C_CPU, 0.22), Color32::TRANSPARENT);
+
     let ram = r.ram().unwrap_or(0.0);
-    gauge(&base, xs[1] + 52.0, y1 + 132.0, 30.0, 8.0, Some(ram), C_RAM, true);
-    base.text(xs[1] + 96.0, y1 + 112.0, "内存", 15.0, W::Semibold, alpha(C_RAM, 0.85), H::Left);
-    base.text(xs[1] + col - 20.0, y1 + 118.0, &format!("{ram:.0}%"), 24.0, W::Bold, C_RAM, H::Right);
+    gauge(&base, xs[1] + 52.0, y1 + 118.0, 20.0, 7.0, Some(ram), C_RAM, true);
+    base.text(xs[1] + 82.0, y1 + 122.0, "内存", 16.0, W::Semibold, alpha(C_RAM, 0.9), H::Left);
+    base.text(xs[1] + col - 20.0, y1 + 124.0, &format!("{ram:.0}%"), 24.0, W::Bold, C_RAM, H::Right);
     if let Some((used, total)) = r.memory {
-        base.text(xs[1] + 96.0, y1 + 142.0, &format!("已用 {} / {}", fmt_bytes(used), fmt_bytes(total)), 14.0, W::Regular, alpha(theme::WHITE, 0.6), H::Left);
+        base.text(xs[1] + 82.0, y1 + 141.0, &format!("已用 {} / {}", fmt_bytes(used), fmt_bytes(total)), 13.0, W::Regular, alpha(theme::WHITE, 0.55), H::Left);
     }
-    base.text(xs[1] + 20.0, y1 + 174.0, "磁盘IO", 15.0, W::Semibold, alpha(C_DISK, 0.9), H::Left);
+    base.hgrad(xs[1] + 20.0, y1 + 149.0, col - 40.0, 1.0, 0.5, alpha(C_RAM, 0.22), Color32::TRANSPARENT);
+
+    base.text(xs[1] + 20.0, y1 + 166.0, "磁盘 IO", 16.0, W::Semibold, alpha(C_DISK, 0.9), H::Left);
     let io_read = r.disk[0].unwrap_or(0.0);
     let io_write = r.disk[1].unwrap_or(0.0);
-    base.text(xs[1] + 20.0, y1 + 194.0, &format!("↓ {}   ↑ {}", fmt_rate(io_read), fmt_rate(io_write)), 15.0, W::Bold, C_DISK, H::Left);
+    base.text(xs[1] + 20.0, y1 + 190.0, &format!("↓ {}   ↑ {}", fmt_rate(io_read), fmt_rate(io_write)), 16.0, W::Bold, C_DISK, H::Left);
     if let Some(act) = r.disk_active {
-        base.text(xs[1] + col - 20.0, y1 + 194.0, &format!("活动 {act:.0}%"), 14.0, W::Regular, alpha(theme::WHITE, 0.5), H::Right);
+        base.text(xs[1] + col - 20.0, y1 + 190.0, &format!("活动 {act:.0}%"), 13.0, W::Regular, alpha(theme::WHITE, 0.5), H::Right);
     }
 
     // 3. 帧率 / GPU / 网络延迟
@@ -559,6 +564,17 @@ fn checkin_info(app: &App) -> Option<String> {
         .filter_map(|s| s.checkin.as_ref())
         .find(|chk| chk.active && !chk.today_checked_in)?;
     Some(format!("签到 · 连续 {} 天", check.streak_days))
+}
+
+/// 今日消耗积分文本（来自 WorkBuddy 本地每日基线差分）。
+fn today_used_text(app: &App) -> Option<String> {
+    let cfg = &app.quota.config;
+    let account = cfg.accounts.iter().find(|a| a.id == cfg.selected)
+        .or_else(|| cfg.accounts.iter().find(|a| a.enabled))?;
+    let snap = app.quota.rows.get(&account.id)?.as_ref().ok()?;
+    let credits = snap.credits.as_ref()?;
+    let used = credits.today_used?;
+    Some(format!("今日消耗 {:.0}", used))
 }
 
 fn credit_summary(app: &App) -> (String, String) {
